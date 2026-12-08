@@ -143,3 +143,61 @@ int tstt_mel(const float *window, const float *fb, const float *audio, int L, fl
     tstt_mel_normalize(mel, T);
     return T;
 }
+
+#ifdef TSTT_COHERE
+/* Cohere Transcribe 2 front-end (CohereAsrFeatureExtractor):
+ * pre-emphasis 0.97 -> STFT (n_fft 512, hop 160, win 400 Hann periodic=False, center=True with CONSTANT zero padding!)
+ * -> power spectrum -> n_mel (128) Slaney mel -> log(x + 2^-24) -> per-feature mean/std over T = L / 160 valid frames.
+ * Clips with L < 320 produce T <= 1 frames (variance would divide by T-1 = 0), so return 0. */
+int tstt_mel_frames_cohere(int L) { return L < 2 * HOP ? 0 : L / HOP; }
+
+void tstt_mel_range_cohere_s(const float *window, const float *fb, const float *audio, int L, int n_mel, int t0, int t1,
+                             float *mel, float *scr) {
+    const int pad = NFFT / 2;
+    float *fr = scr, *pw = fr + NFFT, *re = pw + NBIN, *im = re + NC;
+    uint16_t lo[256], hi[256];
+    if (n_mel > 256) return;
+    for (int m = 0; m < n_mel; m++) {
+        lo[m] = NBIN, hi[m] = 0;
+        for (int k = 0; k < NBIN; k++)
+            if (fb[m * NBIN + k] != 0.f) { lo[m] = (uint16_t)(k < lo[m] ? k : lo[m]); hi[m] = (uint16_t)(k + 1); }
+    }
+    const int woff = (NFFT - WIN) / 2;
+    for (int t = t0; t < t1; t++) {
+        const int j0 = t * HOP + woff - pad;
+        memset(fr, 0, sizeof(float) * NFFT);
+        if (j0 >= 1 && j0 + WIN <= L) {
+            for (int n = 0; n < WIN; n++) fr[woff + n] = (audio[j0 + n] - 0.97f * audio[j0 + n - 1]) * window[n];
+        } else {
+            for (int n = 0; n < WIN; n++) {
+                const int j = j0 + n;
+                float v = 0.f;
+                if (j == 0 && L > 0) v = audio[0];
+                else if (j > 0 && j < L) v = audio[j] - 0.97f * audio[j - 1];
+                fr[woff + n] = v * window[n];
+            }
+        }
+        power512(fr, pw, re, im);
+        for (int m = 0; m < n_mel; m++) {
+            const float *w = fb + m * NBIN;
+            float acc = 0.f;
+            for (int k = lo[m]; k < hi[m]; k++) acc += w[k] * pw[k];
+            mel[(size_t)t * n_mel + m] = logf(acc + 5.9604644775390625e-08f);
+        }
+    }
+}
+
+void tstt_mel_normalize_n(float *mel, int T, int n_mel) {
+    for (int m = 0; m < n_mel; m++) {
+        double mean = 0, var = 0;
+        for (int t = 0; t < T; t++) mean += mel[(size_t)t * n_mel + m];
+        mean /= T;
+        for (int t = 0; t < T; t++) {
+            double d = mel[(size_t)t * n_mel + m] - mean;
+            var += d * d;
+        }
+        float sd = (float)sqrt(var / (T > 1 ? T - 1 : 1)) + 1e-5f;
+        for (int t = 0; t < T; t++) mel[(size_t)t * n_mel + m] = (float)((mel[(size_t)t * n_mel + m] - mean) / sd);
+    }
+}
+#endif

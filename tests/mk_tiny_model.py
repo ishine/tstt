@@ -142,4 +142,117 @@ for fc, tdt, stem in ((False, False, "tiny"), (True, False, "tinyfc"), (True, Tr
     T, C = build(fc, tdt)
     for q in ("f32", "q8", "q4") + (("f16",) if tdt else ()):
         write(os.path.join(out, f"{stem}.{q}.tstt"), q, T, C, fc, tdt)
-print(f"wrote {out}/tiny.{{f32,q8,q4}}.tstt, tinyfc.{{f32,q8,q4}}.tstt and tinytdt.{{f32,q8,q4}}.tstt")
+
+
+def write_cohere(path, quant):
+    Le, de, He, dke, dffe, ksz, Cc, nmel = 2, 32, 2, 16, 32, 5, 16, 32
+    Ld, dd, Hd, Hkv, dkd, dffd, Vc, maxlen = 1, 32, 2, 1, 16, 32, 32, 32
+    T = []
+    T.append(("fe.window", [0.5 - 0.5 * math.cos(2 * math.pi * i / 399) for i in range(400)], False))
+    fb = [[0.0] * 257 for _ in range(nmel)]
+    for m in range(nmel):
+        c = 1 + m * 7
+        for j in range(max(0, c - 2), min(257, c + 3)):
+            fb[m][j] = 1.0 - abs(j - c) / 3
+    T.append(("fe.fb", fb, False))
+    T.append(("sub.conv0.w", mat(9, Cc), False)); T.append(("sub.conv0.b", vec(Cc), False))
+    for o in ("2", "3"):
+        T.append((f"sub.dw{o}.w", mat(9, Cc), False)); T.append((f"sub.dw{o}.b", vec(Cc), False))
+        T.append((f"sub.pw{o}.w", mat(Cc, Cc, 0.2), True)); T.append((f"sub.pw{o}.b", vec(Cc), False))
+    T.append(("sub.out.w", mat(de, (nmel // 8) * Cc, 0.05), True)); T.append(("sub.out.b", vec(de), False))
+    for i in range(Le):
+        o = f"e{i}."
+        for f in ("1", "2"):
+            T.append((o + f"ffn{f}.ln", vec(de, 0.1, 1.0), False))
+            T.append((o + f"ffn{f}.gate.w", mat(dffe, de), True)); T.append((o + f"ffn{f}.gate.b", vec(dffe), False))
+            T.append((o + f"ffn{f}.up.w", mat(dffe, de), True));   T.append((o + f"ffn{f}.up.b", vec(dffe), False))
+            T.append((o + f"ffn{f}.down.w", mat(de, dffe), True)); T.append((o + f"ffn{f}.down.b", vec(de), False))
+        T.append((o + "att.ln", vec(de, 0.1, 1.0), False))
+        for p in ("q", "k", "v"):
+            T.append((o + f"att.{p}.w", mat(de, de), True))
+        T.append((o + "att.o.w", mat(de, de), True)); T.append((o + "att.o.b", vec(de), False))
+        T.append((o + "att.qn", vec(dke, 0.1, 0.25), False)); T.append((o + "att.kn", vec(dke, 0.1, 1.0), False))
+        T.append((o + "conv.ln", vec(de, 0.1, 1.0), False))
+        T.append((o + "conv.pw1.w", mat(2 * de, de), True)); T.append((o + "conv.pw1.b", vec(2 * de), False))
+        T.append((o + "conv.dw.w", mat(ksz, de), False)); T.append((o + "conv.dw.b", vec(de), False))
+        T.append((o + "conv.pw2.w", mat(de, de), True)); T.append((o + "conv.pw2.b", vec(de), False))
+    T.append(("e.final_ln", vec(de, 0.1, 1.0), False))
+    for i in range(Ld):
+        o = f"d{i}."
+        T.append((o + "s.ln", vec(dd, 0.1, 1.0), False))
+        T.append((o + "s.q.w", mat(dd, dd), True)); T.append((o + "s.k.w", mat(Hkv * dkd, dd), True))
+        T.append((o + "s.v.w", mat(Hkv * dkd, dd), True)); T.append((o + "s.o.w", mat(dd, dd), True))
+        T.append((o + "s.qn", vec(dkd, 0.1, 0.25), False)); T.append((o + "s.kn", vec(dkd, 0.1, 1.0), False))
+        T.append((o + "x.ln", vec(dd, 0.1, 1.0), False))
+        T.append((o + "x.q.w", mat(dd, dd), True)); T.append((o + "x.k.w", mat(dd, de), True))
+        T.append((o + "x.v.w", mat(dd, de), True)); T.append((o + "x.o.w", mat(dd, dd), True))
+        T.append((o + "x.qn", vec(dkd, 0.1, 0.25), False)); T.append((o + "x.kn", vec(dkd, 0.1, 1.0), False))
+        T.append((o + "m.ln", vec(dd, 0.1, 1.0), False))
+        T.append((o + "m.gate.w", mat(dffd, dd), True)); T.append((o + "m.up.w", mat(dffd, dd), True))
+        T.append((o + "m.down.w", mat(dd, dffd), True))
+    T.append(("d.final_ln", vec(dd, 0.1, 1.0), False))
+    T.append(("d.emb.w", mat(Vc, dd), "q8"))
+
+    cvocab = ["<unk>", "<|nospeech|>", "<pad>", "<|endoftext|>", "<|startoftranscript|>", "<|pnc|>",
+              "<|startofcontext|>", "<|verbatim|>", "<|clean|>", "<|unklang|>", "<|en|>", "<|ja|>",
+              "<0xC3>", "<0xA9>", "<0xFF>", "▁"] + [f"▁w{i}" for i in range(Vc - 16)]
+    tmeta = [0xFFFF] * 12 + [0x01C3, 0x01A9, 0x01FF, 0x0000] + [0x0000] * (Vc - 16)
+    blobs, entries, off = [], [], 0
+
+    def add(b):
+        nonlocal off
+        off = (off + 63) & ~63
+        blobs.append((off, b)); s = off; off += len(b); return s
+
+    for name, a, q in T:
+        sh = shape_of(a)
+        if q and quant == "f16":
+            f = flat(a); o1 = add(struct.pack(f"<{len(f)}e", *f))
+            entries.append((name, 4, sh, 0, o1, 2 * len(f), 0, 0))
+        elif q and quant != "f32":
+            n, k = sh
+            if quant == "q8" or q == "q8":
+                qv, sc = [], []
+                for r in a:
+                    s = max(abs(x) for x in r) / 127 or 1.0
+                    sc.append(s); qv += [max(-127, min(127, round(x / s))) for x in r]
+                o1 = add(struct.pack(f"<{n * k}b", *qv)); o2 = add(struct.pack(f"<{n}f", *sc))
+                entries.append((name, 1, sh, k, o1, n * k, o2, 4 * n))
+            else:
+                G = 16; qv, sc = [], []
+                for r in a:
+                    for g in range(k // G):
+                        grp = r[g * G:(g + 1) * G]
+                        s = struct.unpack("<e", struct.pack("<e", max(abs(x) for x in grp) / 7 or 1e-3))[0]
+                        sc.append(s); qv += [max(-8, min(7, round(x / s))) for x in grp]
+                packed = bytes(((qv[2 * i] & 15) | ((qv[2 * i + 1] & 15) << 4)) for i in range(len(qv) // 2))
+                o1 = add(packed); o2 = add(struct.pack(f"<{len(sc)}e", *sc))
+                entries.append((name, 2, sh, G, o1, len(packed), o2, 2 * len(sc)))
+        else:
+            f = flat(a); o1 = add(struct.pack(f"<{len(f)}f", *f))
+            entries.append((name, 0, sh, 0, o1, 4 * len(f), 0, 0))
+    vb = b"\0".join(t.encode("utf-8") for t in cvocab) + b"\0"
+    o1 = add(vb); entries.append(("vocab", 3, (len(vb),), 0, o1, len(vb), 0, 0))
+    tm = struct.pack(f"<{Vc}H", *tmeta)
+    o1 = add(tm); entries.append(("tok.meta", 3, (len(tm),), 0, o1, len(tm), 0, 0))
+    cb = struct.pack("<30I4fI", 1, 1, Le, de, He, dke, dffe, ksz, Cc, nmel, 512, 160, 400,
+                     Ld, dd, Hd, Hkv, dkd, dffd, Vc, maxlen,
+                     3, 4, 2, 15, 6, 5, 7, 8, 9, 2.44140625e-10, 2.44140625e-10, 10000.0, 10000.0, 2)
+    cb += struct.pack("<4sI4sI", b"en\0\0", 10, b"ja\0\0", 11)
+    o1 = add(cb); entries.append(("cohere.cfg", 3, (len(cb),), 0, o1, len(cb), 0, 0))
+    hp = [Le, de, He, dffe, ksz, nmel, 512, 160, 400, Vc, Cc, Ld, dd, Hd, Hkv, dffd]
+    hdr = struct.pack("<4sII16I", b"TSTT", 3, len(entries), *hp)
+    base = (len(hdr) + 128 * len(entries) + 63) & ~63
+    with open(path, "wb") as fh:
+        fh.write(hdr)
+        for name, dt, sh, G, a1, n1, a2, n2 in entries:
+            s4 = list(sh) + [1] * (4 - len(sh))
+            fh.write(struct.pack("<64sII4IIIQQQQ", name.encode(), dt, len(sh), *s4, G, 0, base + a1, n1, (base + a2) if n2 else 0, n2))
+        fh.write(b"\0" * (base - fh.tell()))
+        for s, b in blobs:
+            fh.write(b"\0" * (base + s - fh.tell())); fh.write(b)
+
+
+for q in ("f32", "q8", "q4", "f16"):
+    write_cohere(os.path.join(out, f"tinycohere.{q}.tstt"), q)
+print(f"wrote {out}/tiny*, tinyfc*, tinytdt*, and tinycohere.{{f32,q8,q4,f16}}.tstt")

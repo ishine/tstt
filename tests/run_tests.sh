@@ -21,7 +21,7 @@ run() { # run a command; any sanitizer report (exit 86/87) or signal is a failur
     return $rc
 }
 $PY tests/mk_tiny_model.py "$T" >/dev/null || exit 1
-for tq in tiny.f32 tiny.q8 tiny.q4 tinyfc.f32 tinyfc.q8 tinyfc.q4 tinytdt.f32 tinytdt.q8 tinytdt.q4 tinytdt.f16; do
+for tq in tiny.f32 tiny.q8 tiny.q4 tinyfc.f32 tinyfc.q8 tinyfc.q4 tinytdt.f32 tinytdt.q8 tinytdt.q4 tinytdt.f16 tinycohere.f32 tinycohere.q8 tinycohere.q4 tinycohere.f16; do
     if run build/asan/test_loader "$T/$tq.tstt" --random 400 --tmp "$T/tmp"; then grep -E "^(PASS|FAIL)" "$T/out.txt" | sed "s|^|$tq: |"
     else echo "FAIL $tq"; grep -E "FAIL" "$T/out.txt"; fail=1; fi
 done
@@ -51,7 +51,9 @@ LS=data/librispeech/test-clean/1089-134686-0000.wav
 nth=0
 for spec in "$T/tiny.f32.tstt:$T/wav/float32_1s.wav" "$T/tiny.q8.tstt:$T/wav/float32_1s.wav" \
             "$T/tinyfc.f32.tstt:$T/wav/float32_1s.wav" "$T/tinyfc.q8.tstt:$T/wav/float32_1s.wav" "$T/tinyfc.q8.tstt:$LS" \
-            "$T/tinytdt.f32.tstt:$LS" "$T/tinytdt.q8.tstt:$LS" "$T/tinytdt.f16.tstt:$LS" "models/pk110t.q8.tstt:$LS" \
+            "$T/tinytdt.f32.tstt:$LS" "$T/tinytdt.q8.tstt:$LS" "$T/tinytdt.f16.tstt:$LS" \
+            "$T/tinycohere.f32.tstt:$T/wav/float32_1s.wav" "$T/tinycohere.q8.tstt:$T/wav/float32_1s.wav" "$T/tinycohere.f16.tstt:$T/wav/float32_1s.wav" \
+            "models/pk110t.q8.tstt:$LS" \
             "models/pk110t.f16.tstt:$LS" \
             "models/ctc_small.f32.tstt:$LS" "models/ctc_small.q8.tstt:$LS" "models/ctc_small.q4gptq.tstt:$LS" \
             "models/pk110.q8.tstt:$LS" "models/tiny.q8.tstt:$LS" "models/accurate.q8.tstt:$LS"; do

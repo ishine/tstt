@@ -103,6 +103,9 @@ struct tstt_model {
     /* default session state for tstt_transcribe() / tstt_set_threads(); immutable model can also be shared by
      * multiple independent tstt_state instances concurrently */
     tstt_state *def;
+#ifdef TSTT_COHERE
+    struct cohere_model *cohere;
+#endif
 #ifndef TSTT_NO_STDIO
     char dump_dir[512];
     char info[384];
@@ -125,6 +128,10 @@ struct tstt_state {
     uint8_t *arena; /* per-utterance work memory, kept between calls (or caller-provided when arena_ext != 0) */
     size_t arena_cap;
     int arena_ext;
+#ifdef TSTT_COHERE
+    char cohere_lang[8]; /* "" = auto ("unklang"), else 2-letter code e.g. "en" */
+    int cohere_clean;    /* 0 = verbatim (default), 1 = clean */
+#endif
 };
 
 /* Tiny stdio-free tensor name builder (avoids pulling printf_core when TSTT_NO_STDIO is set). */
@@ -442,6 +449,12 @@ static void load_tdt(tstt_model *m) {
 }
 #endif
 
+#ifdef TSTT_COHERE
+struct cohere_model;
+static int cohere_load(tstt_model *m, const uint32_t *hp, int flags);
+static int cohere_find_lang(const struct cohere_model *c, const char *lang);
+#endif
+
 static tstt_model *init(tstt_model *m, int flags) {
     const uint8_t *b = m->base;
     m->flags = flags;
@@ -449,10 +462,28 @@ static tstt_model *init(tstt_model *m, int flags) {
     if (m->size < HDR_SIZE || memcmp(b, "TSTT", 4) != 0) { LOG_ERR("tstt: bad magic or truncated header\n"); tstt_free(m); return NULL; }
     uint32_t hdr[18];
     memcpy(hdr, b + 4, sizeof hdr);
+#ifdef TSTT_COHERE
+    if (hdr[0] != 1 && hdr[0] != 2 && hdr[0] != 3) { LOG_ERR("tstt: unsupported version %u\n", hdr[0]); tstt_free(m); return NULL; }
+#else
     if (hdr[0] != 1 && hdr[0] != 2) { LOG_ERR("tstt: unsupported version %u\n", hdr[0]); tstt_free(m); return NULL; }
+#endif
     if (hdr[1] < 1 || hdr[1] > (m->size - HDR_SIZE) / sizeof(tdir_t)) { LOG_ERR("tstt: bad tensor count %u\n", hdr[1]); tstt_free(m); return NULL; }
     m->n_tensors = (int)hdr[1];
     const uint32_t *hp = hdr + 2;
+#ifdef TSTT_COHERE
+    if (hdr[0] == 3) {
+        m->dir = (const tdir_t *)(b + HDR_SIZE);
+        for (int i = 0; i < m->n_tensors && !m->err; i++) {
+            check_entry(m, &m->dir[i]);
+            if (m->err) break;
+            const size_t nl = strlen(m->dir[i].name);
+            if (m->k->gemm_q8u && !(flags & TSTT_FLAG_NO_FILE_ROWSUMS) && nl > 3 && !memcmp(m->dir[i].name + nl - 3, ".ws", 3))
+                m->file_wsum = 1;
+        }
+        if (m->err || cohere_load(m, hp, flags) != 0 || m->err) { tstt_free(m); return NULL; }
+        return m;
+    }
+#endif
     m->n_layers = (int)hp[0]; m->d = (int)hp[1]; m->H = (int)hp[2]; m->dff = (int)hp[3]; m->ksz = (int)hp[4];
     m->n_vocab = (int)hp[9];
     m->sub_type = (int)hp[13]; m->C = (int)hp[11];
@@ -707,6 +738,33 @@ void tstt_free(tstt_model *m) {
 
 int tstt_set_threads(tstt_model *m, int n) { return m ? tstt_state_set_threads(m->def, n) : -1; }
 int tstt_get_threads(const tstt_model *m) { return m ? tstt_state_get_threads(m->def) : 0; }
+int tstt_state_set_language(tstt_state *st, const char *lang) {
+    if (!st) return -1;
+#ifdef TSTT_COHERE
+    if (!st->m || !st->m->cohere) return 0;
+    if (!lang || !lang[0] || strcmp(lang, "auto") == 0) { st->cohere_lang[0] = 0; return 0; }
+    if (cohere_find_lang(st->m->cohere, lang) < 0) return -1;
+    strncpy(st->cohere_lang, lang, sizeof(st->cohere_lang) - 1);
+    st->cohere_lang[sizeof(st->cohere_lang) - 1] = 0;
+#else
+    (void)lang;
+#endif
+    return 0;
+}
+int tstt_state_set_mode(tstt_state *st, const char *mode) {
+    if (!st) return -1;
+#ifdef TSTT_COHERE
+    if (!st->m || !st->m->cohere) return 0;
+    if (!mode || !mode[0] || strcmp(mode, "verbatim") == 0) { st->cohere_clean = 0; return 0; }
+    if (strcmp(mode, "clean") == 0) { st->cohere_clean = 1; return 0; }
+    return -1;
+#else
+    (void)mode;
+#endif
+    return 0;
+}
+int tstt_set_language(tstt_model *m, const char *lang) { return m ? tstt_state_set_language(m->def, lang) : -1; }
+int tstt_set_mode(tstt_model *m, const char *mode) { return m ? tstt_state_set_mode(m->def, mode) : -1; }
 void tstt_session_bytes(const tstt_model *m, size_t *arena, size_t *pos_cache, int *pos_cache_frames) {
     tstt_state_bytes(m ? m->def : NULL, arena, pos_cache, pos_cache_frames);
 }
@@ -1246,6 +1304,10 @@ static void *carve(uint8_t **p, size_t bytes) {
     return r;
 }
 
+#ifdef TSTT_COHERE
+#include "cohere.inc"
+#endif
+
 typedef struct {
     int Tm, T, NH, NT, Tp, kw, fuse, pc_on, pc_hit;
     size_t Td, P, Pp, big, ssz[3], common[8], head[14], blk[4], stripsz, xsz, tsz, total;
@@ -1318,6 +1380,9 @@ static int calc_layout(const tstt_model *m, int n_samples, int nthreads, int pc_
 
 size_t tstt_state_arena_bytes(const tstt_model *m, int n_samples, int threads) {
     if (!m || n_samples <= 0 || n_samples > TSTT_MAX_SAMPLES) return 0;
+#ifdef TSTT_COHERE
+    if (m->cohere) return cohere_arena_bytes(m, n_samples, threads < 1 ? 1 : threads);
+#endif
     layout_t lo;
     return calc_layout(m, n_samples, threads < 1 ? 1 : threads, 0, 0, &lo) == 1 ? lo.total : 0;
 }
@@ -1329,6 +1394,9 @@ int tstt_transcribe_state(const tstt_model *m, tstt_state *st, const float *audi
         return -1;
     for (int i = 0; i < n_samples; i++)
         if (!isfinite(audio[i])) return -1;
+#ifdef TSTT_COHERE
+    if (m->cohere) return cohere_transcribe_state(m, st, audio, n_samples, out, out_cap);
+#endif
 #ifdef TSTT_PROFILE
     static int reg = 0; if (!reg) { atexit(prof_dump); reg = 1; }
 #endif
@@ -1480,6 +1548,10 @@ int tstt_transcribe_state(const tstt_model *m, tstt_state *st, const float *audi
 }
 
 int tstt_transcribe(tstt_model *m, const float *audio, int n_samples, char *out, size_t out_cap) {
+#ifdef TSTT_COHERE
+    if (m && m->cohere && n_samples > 35 * 16000)
+        return tstt_transcribe_chunked(m, audio, n_samples, 30.0f, out, out_cap);
+#endif
     return tstt_transcribe_state(m, m ? m->def : NULL, audio, n_samples, out, out_cap);
 }
 
@@ -1518,7 +1590,13 @@ int tstt_transcribe_chunked(tstt_model *m, const float *audio, int n_samples, fl
     if (out && out_cap) out[0] = 0;
     if (!m || !m->def || n_samples < 0 || n_samples > TSTT_MAX_SAMPLES || (!audio && n_samples > 0) || (!out && out_cap))
         return -1;
-    if (max_chunk_s <= 0.f) max_chunk_s = 20.0f;
+    if (max_chunk_s <= 0.f) {
+#ifdef TSTT_COHERE
+        max_chunk_s = m->cohere ? 30.0f : 20.0f;
+#else
+        max_chunk_s = 20.0f;
+#endif
+    }
     if (max_chunk_s < 2.0f) max_chunk_s = 2.0f;
     const int CF = 320; /* 20 ms at 16 kHz */
     const int max_f = (int)(max_chunk_s * (16000.f / CF));
@@ -1568,12 +1646,21 @@ int tstt_transcribe_chunked(tstt_model *m, const float *audio, int n_samples, fl
     if (def->nthreads <= 1 || n_sp <= 1) {
         /* Serial path (1 thread / MCU): reuses def->arena with zero extra states or text buffers. */
         for (int i = 0; i < n_sp && !err; i++) {
+            const size_t prev_pos = pos;
             if (pos > 0 && pos + 1 < out_cap) out[pos++] = ' ';
             const int r = tstt_transcribe_state(m, def, audio + spans[i].start, spans[i].len,
                                                 out + pos, out_cap > pos ? out_cap - pos : 0);
             if (r < 0) err = 1;
-            else if (r == 0 && pos > 0 && out[pos - 1] == ' ') pos--;
-            else pos += (size_t)r;
+            else if (r == 0) pos = prev_pos;
+            else {
+#ifdef TSTT_COHERE
+                if (m->cohere && prev_pos > 0 && cohere_no_space_join(def, out + pos)) {
+                    memmove(out + prev_pos, out + pos, (size_t)r);
+                    pos = prev_pos + (size_t)r;
+                } else
+#endif
+                    pos += (size_t)r;
+            }
         }
     } else {
         /* Parallel path: share one immutable tstt_model across worker states on the existing tstt_pool. */
@@ -1589,6 +1676,10 @@ int tstt_transcribe_chunked(tstt_model *m, const float *audio, int n_samples, fl
         for (int i = 1; i < nw; i++) {
             states[i] = tstt_state_new(m);
             if (!states[i]) { err = 1; break; }
+#ifdef TSTT_COHERE
+            memcpy(states[i]->cohere_lang, def->cohere_lang, sizeof def->cohere_lang);
+            states[i]->cohere_clean = def->cohere_clean;
+#endif
         }
         if (!err) {
             chunk_job_t job = {m, audio, spans, states, texts};
@@ -1600,9 +1691,16 @@ int tstt_transcribe_chunked(tstt_model *m, const float *audio, int n_samples, fl
         def->nthreads = saved_nt;
         for (int i = 1; i < nw; i++) tstt_state_free(states[i]);
         if (!err) {
+            int sep_space = 1;
+#ifdef TSTT_COHERE
+            if (m->cohere) {
+                for (int i = 0; i < n_sp; i++)
+                    if (texts[i][0]) { sep_space = !cohere_no_space_join(def, texts[i]); break; }
+            }
+#endif
             for (int i = 0; i < n_sp; i++) {
                 if (!texts[i][0]) continue;
-                if (pos > 0 && pos + 1 < out_cap) out[pos++] = ' ';
+                if (sep_space && pos > 0 && pos + 1 < out_cap) out[pos++] = ' ';
                 const size_t len = strlen(texts[i]);
                 const size_t take = out_cap > pos + 1 ? (len < out_cap - pos - 1 ? len : out_cap - pos - 1) : 0;
                 if (take) memcpy(out + pos, texts[i], take);
@@ -1613,6 +1711,9 @@ int tstt_transcribe_chunked(tstt_model *m, const float *audio, int n_samples, fl
         free(texts);
     }
     free(spans);
+#ifdef TSTT_COHERE
+    if (m->cohere && pos > 0) pos = utf8_safe_trim_end(out, pos);
+#endif
     if (out_cap) out[pos < out_cap ? pos : out_cap - 1] = 0;
     return err ? -1 : (int)pos;
 }
