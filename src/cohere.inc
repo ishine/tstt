@@ -8,8 +8,9 @@
 #define COHERE_MAX_LANGS 64
 #define COHERE_MAX_DK    256
 #define COHERE_MAX_CLIP_S 35
-#define COHERE_SUB_STRIP 4
+#define COHERE_SUB_STRIP 16
 #define COHERE_ATTN_QB   32
+#define COHERE_NPROMPT   6
 
 static inline size_t cohere_al64(size_t n) { return (n + 63) & ~(size_t)63; }
 
@@ -837,20 +838,20 @@ static int cohere_plan(const tstt_model *m, int n_samples, int nthreads, cohere_
     ADD(regC, ck_tmp,  (uint64_t)T * dd * F);
     ADD(regC, cv_tmp,  (uint64_t)T * dd * F);
 
-    /* D: decoder (overlays x + max(A, B, C) once cross_k/v are filled) */
+    /* D: decoder (overlays x + max(A, B, C) once cross_k/v are filled; 6-row prompt prefill buffers) */
     ADD(regD, self_k,  (uint64_t)c->L_dec * Hkv * max_len * dkd * F);
     ADD(regD, self_v,  (uint64_t)c->L_dec * Hkv * max_len * dkd * F);
     ADD(regD, d_cos,   (uint64_t)max_len * (dkd / 2) * F);
     ADD(regD, d_sin,   (uint64_t)max_len * (dkd / 2) * F);
-    ADD(regD, dx,      (uint64_t)dd * F);
-    ADD(regD, dh,      (uint64_t)dd * F);
-    ADD(regD, dtmp,    (uint64_t)dd * F);
-    ADD(regD, dq,      (uint64_t)dd * F);
-    ADD(regD, dk,      (uint64_t)Hkv * dkd * F);
-    ADD(regD, dv,      (uint64_t)Hkv * dkd * F);
-    ADD(regD, datt,    (uint64_t)dd * F);
-    ADD(regD, dmg,     (uint64_t)dfd * F);
-    ADD(regD, dmu,     (uint64_t)dfd * F);
+    ADD(regD, dx,      (uint64_t)COHERE_NPROMPT * dd * F);
+    ADD(regD, dh,      (uint64_t)COHERE_NPROMPT * dd * F);
+    ADD(regD, dtmp,    (uint64_t)COHERE_NPROMPT * dd * F);
+    ADD(regD, dq,      (uint64_t)COHERE_NPROMPT * dd * F);
+    ADD(regD, dk,      (uint64_t)COHERE_NPROMPT * Hkv * dkd * F);
+    ADD(regD, dv,      (uint64_t)COHERE_NPROMPT * Hkv * dkd * F);
+    ADD(regD, datt,    (uint64_t)COHERE_NPROMPT * dd * F);
+    ADD(regD, dmg,     (uint64_t)COHERE_NPROMPT * dfd * F);
+    ADD(regD, dmu,     (uint64_t)COHERE_NPROMPT * dfd * F);
     ADD(regD, dscr,    (uint64_t)NT * max_kv_t * F);
     ADD(regD, logits,  (uint64_t)c->V * F);
     ADD(regD, gen_toks,(uint64_t)max_len * sizeof(int));
@@ -1027,18 +1028,119 @@ static int cohere_transcribe_state(const tstt_model *m, tstt_state *st, const fl
 
     const int lang_tok = st->cohere_lang[0] ? cohere_find_lang(c, st->cohere_lang) : c->unklang_id;
     const int mode_tok = st->cohere_clean ? c->clean_id : c->verb_id;
-    const int prompt[6] = {c->start_id, c->ctx_id, c->bos_id, c->pnc_id, mode_tok, lang_tok >= 0 ? lang_tok : c->unklang_id};
+    const int prompt[COHERE_NPROMPT] = {c->start_id, c->ctx_id, c->bos_id, c->pnc_id, mode_tok,
+                                        lang_tok >= 0 ? lang_tok : c->unklang_id};
 
-    const int max_new = c->max_length - 6;
-    const int total_steps = 6 + max_new;
+    const int max_new = c->max_length - COHERE_NPROMPT;
+    const int total_steps = COHERE_NPROMPT + max_new;
     rope_build_table(total_steps, dkd, c->rope_theta_dec, d_cos, d_sin);
 
     int n_gen = 0;
-    const int half_d = dkd / 2, kv_groups = Hd / Hkv;
+    const int half_d = dkd / 2, kv_groups = Hd / Hkv, kvd = Hkv * dkd;
     const size_t skv_layer_stride = (size_t)Hkv * lo.max_len * dkd;
-    int cur_tok = prompt[0];
 
-    for (int pos = 0; pos < total_steps && !st->err; pos++) {
+    /* 5a. Batched prompt prefill (M = 6, bit-identical to 6 M=1 steps; last layer computes only row 5 after KV write) */
+    for (int p = 0; p < COHERE_NPROMPT; p++) cohere_embed_row(&c->d_emb, prompt[p], dx + (size_t)p * dd);
+    for (int li = 0; li < c->L_dec && !st->err; li++) {
+        const cohere_dec_layer_t *dl = &c->dec[li];
+        const int last_l = (li == c->L_dec - 1);
+        const int r0 = last_l ? (COHERE_NPROMPT - 1) : 0;
+        const int nr = COHERE_NPROMPT - r0;
+
+        CPB(6);
+        for (int p = 0; p < COHERE_NPROMPT; p++)
+            rmsnorm_vec(dx + (size_t)p * dd, dd, dl->s_ln, c->rms_eps_dec, dh + (size_t)p * dd);
+        {
+            const mat_t *W[3] = {&dl->s_q, &dl->s_k, &dl->s_v};
+            const float *b[3] = {NULL, NULL, NULL};
+            float *Y[3] = {dq, dk, dv};
+            if (tstt_gemm_multi(&st->ctx, 3, W, b, dh, COHERE_NPROMPT, Y)) st->err = 1;
+        }
+        float *sk_l = self_k + (size_t)li * skv_layer_stride;
+        float *sv_l = self_v + (size_t)li * skv_layer_stride;
+        for (int p = 0; p < COHERE_NPROMPT; p++) {
+            const float *cs = d_cos + (size_t)p * half_d;
+            const float *sn = d_sin + (size_t)p * half_d;
+            if (p >= r0) {
+                for (int hd = 0; hd < Hd; hd++) {
+                    float *qh = dq + (size_t)p * dd + (size_t)hd * dkd;
+                    rmsnorm_vec(qh, dkd, dl->s_qn, c->rms_eps_dec, qh);
+                    rope_apply(qh, half_d, cs, sn);
+                }
+            }
+            for (int kh = 0; kh < Hkv; kh++) {
+                float *kdst = sk_l + ((size_t)kh * lo.max_len + p) * dkd;
+                float *vdst = sv_l + ((size_t)kh * lo.max_len + p) * dkd;
+                rmsnorm_vec(dk + (size_t)p * kvd + (size_t)kh * dkd, dkd, dl->s_kn, c->rms_eps_dec, kdst);
+                rope_apply(kdst, half_d, cs, sn);
+                memcpy(vdst, dv + (size_t)p * kvd + (size_t)kh * dkd, sizeof(float) * (size_t)dkd);
+            }
+            if (p >= r0) {
+                datt_job_t dj = {dq + (size_t)p * dd, sk_l, sv_l, datt + (size_t)p * dd, dscr, p + 1, dkd, lo.max_len, kv_groups};
+                for (int hd = 0; hd < Hd; hd++) dec_attn_head(&dj, hd, 0);
+            }
+        }
+        if (tstt_gemm_ex(&st->ctx, &dl->s_o, NULL, datt + (size_t)r0 * dd, NULL, nr, dtmp + (size_t)r0 * dd, dx + (size_t)r0 * dd))
+            st->err = 1;
+
+        /* Cross-attention (nr rows: 6 for layers 0..L-2, 1 row (row 5) for final layer) */
+        for (int p = r0; p < COHERE_NPROMPT; p++)
+            rmsnorm_vec(dx + (size_t)p * dd, dd, dl->x_ln, c->rms_eps_dec, dh + (size_t)p * dd);
+        if (tstt_gemm(&st->ctx, &dl->x_q, NULL, dh + (size_t)r0 * dd, nr, dq + (size_t)r0 * dd)) st->err = 1;
+        {
+            const float *ck_l = cross_k + (size_t)li * ckv_layer_stride;
+            const float *cv_l = cross_v + (size_t)li * ckv_layer_stride;
+            for (int p = r0; p < COHERE_NPROMPT; p++) {
+                for (int hd = 0; hd < Hd; hd++) {
+                    float *qh = dq + (size_t)p * dd + (size_t)hd * dkd;
+                    rmsnorm_vec(qh, dkd, dl->x_qn, c->rms_eps_dec, qh);
+                }
+                datt_job_t dj = {dq + (size_t)p * dd, ck_l, cv_l, datt + (size_t)p * dd, dscr, T, dkd, T, 1};
+                if (st->nthreads > 1 && T >= 64) tstt_pool_run(st->ctx.pool, Hd, dec_attn_head, &dj);
+                else for (int hd = 0; hd < Hd; hd++) dec_attn_head(&dj, hd, 0);
+            }
+        }
+        if (tstt_gemm_ex(&st->ctx, &dl->x_o, NULL, datt + (size_t)r0 * dd, NULL, nr, dtmp + (size_t)r0 * dd, dx + (size_t)r0 * dd))
+            st->err = 1;
+        CPE(6);
+
+        /* SwiGLU MLP */
+        CPB(7);
+        for (int p = r0; p < COHERE_NPROMPT; p++)
+            rmsnorm_vec(dx + (size_t)p * dd, dd, dl->m_ln, c->rms_eps_dec, dh + (size_t)p * dd);
+        {
+            const mat_t *W[2] = {&dl->m_gate, &dl->m_up};
+            const float *b[2] = {NULL, NULL};
+            float *Y[2] = {dmg, dmu};
+            if (tstt_gemm_multi(&st->ctx, 2, W, b, dh + (size_t)r0 * dd, nr, Y)) st->err = 1;
+        }
+        m->k->silu(dmg, nr * dfd);
+        for (int i = 0; i < nr * dfd; i++) dmg[i] *= dmu[i];
+        if (tstt_gemm_ex(&st->ctx, &dl->m_down, NULL, dmg, NULL, nr, dtmp + (size_t)r0 * dd, dx + (size_t)r0 * dd))
+            st->err = 1;
+        CPE(7);
+    }
+
+    /* First predicted token from prompt row 5 */
+    int cur_tok = c->eos_id;
+    if (!st->err) {
+        CPB(8);
+        rmsnorm_vec(dx + (size_t)(COHERE_NPROMPT - 1) * dd, dd, c->d_final_ln, c->rms_eps_dec, dh);
+        if (tstt_gemm(&st->ctx, &c->d_emb, NULL, dh, 1, logits)) st->err = 1;
+        else {
+            dump(m, "d_logits0", logits, (size_t)c->V);
+            int best = 0;
+            float best_v = logits[0];
+            for (int vi = 1; vi < c->V; vi++)
+                if (logits[vi] > best_v) { best_v = logits[vi]; best = vi; }
+            cur_tok = best;
+            if (best != c->eos_id && n_gen < lo.max_len) gen_toks[n_gen++] = best;
+        }
+        CPE(8);
+    }
+
+    /* 5b. Autoregressive M=1 decode loop (positions 6..total_steps-1) */
+    for (int pos = COHERE_NPROMPT; pos < total_steps && cur_tok != c->eos_id && !st->err; pos++) {
         cohere_embed_row(&c->d_emb, cur_tok, dx);
         const float *cs = d_cos + (size_t)pos * half_d;
         const float *sn = d_sin + (size_t)pos * half_d;
@@ -1108,16 +1210,10 @@ static int cohere_transcribe_state(const tstt_model *m, tstt_state *st, const fl
             CPE(7);
         }
 
-        if (pos < 5) {
-            cur_tok = prompt[pos + 1];
-            continue;
-        }
-
         /* LM head (tied d_emb) + greedy argmax */
         CPB(8);
         rmsnorm_vec(dx, dd, c->d_final_ln, c->rms_eps_dec, dh);
         if (tstt_gemm(&st->ctx, &c->d_emb, NULL, dh, 1, logits)) { st->err = 1; break; }
-        if (pos == 5) dump(m, "d_logits0", logits, (size_t)c->V);
         int best = 0;
         float best_v = logits[0];
         for (int vi = 1; vi < c->V; vi++)
