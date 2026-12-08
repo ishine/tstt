@@ -203,6 +203,9 @@ def main():
     clean_id = req_tok("<|clean|>")
     unklang_id = req_tok("<|unklang|>")
     langs = list(pcfg["prompt_slots"]["language"]["values"])
+    assert len(langs) <= 64, f"too many languages ({len(langs)} > 64)"
+    for code in langs:
+        assert len(code.encode("ascii")) <= 4, f"language code {code!r} exceeds 4 bytes"
     lang_entries = [(code, req_tok(f"<|{code}|>")) for code in langs]
     print(f"Prompt IDs: start={start_id}, ctx={startofcontext_id}, bos={bos_id}, pnc={pnc_id}, "
           f"verb={verbatim_id}, clean={clean_id}, auto={unklang_id}, langs={len(lang_entries)}")
@@ -345,7 +348,7 @@ def main():
     f16_subnorm = 0
     for name, (a, quant) in T.items():
         if quant and (args.quant == "f16" or (args.emb_f16 and name == "d.emb.w")):
-            h = a.astype(np.float16)
+            h = a.astype("<f2")
             assert np.isfinite(h).all(), f"{name}: f16 overflow"
             f16_subnorm += int(((a != 0) & (np.abs(a) < 6.103515625e-5)).sum())
             stats["f16"] += a.size
@@ -359,26 +362,29 @@ def main():
             )
             if use_q8:
                 qv, s, G = q8(a)
+                s = s.astype("<f4")
                 dt = 1
                 stats["i8"] += a.size
                 o1 = add_blob(qv.tobytes())
                 o2 = add_blob(s.tobytes())
                 entries.append((name, dt, a.shape, G, o1, qv.nbytes, o2, s.nbytes))
                 if args.rowsums:
-                    ws = qv.astype(np.int32).sum(axis=1).astype(np.int32)
+                    ws = qv.astype(np.int32).sum(axis=1).astype("<i4")
                     ows = add_blob(ws.tobytes())
                     entries.append((name + ".ws", 3, (ws.nbytes,), 0, ows, ws.nbytes, 0, 0))
             else:
                 qv, s, G = q4(a, args.group)
+                s = s.astype("<f2")
                 dt = 2
                 stats["q4"] += a.size
                 o1 = add_blob(qv.tobytes())
                 o2 = add_blob(s.tobytes())
                 entries.append((name, dt, a.shape, G, o1, qv.nbytes, o2, s.nbytes))
         else:
+            a_le = a.astype("<f4")
             stats["f32"] += a.size
-            o1 = add_blob(a.tobytes())
-            entries.append((name, 0, a.shape, 0, o1, a.nbytes, 0, 0))
+            o1 = add_blob(a_le.tobytes())
+            entries.append((name, 0, a.shape, 0, o1, a_le.nbytes, 0, 0))
 
     if stats["f16"] > 0:
         print(f"f16 subnormal/zeroed weights (< 6.1e-5): {f16_subnorm:,} / {stats['f16']:,} ({100*f16_subnorm/stats['f16']:.2f}%)")
@@ -388,7 +394,7 @@ def main():
     o1 = add_blob(vb)
     entries.append(("vocab", 3, (len(vb),), 0, o1, len(vb), 0, 0))
 
-    tmb = tok_meta.tobytes()
+    tmb = tok_meta.astype("<u2").tobytes()
     o1 = add_blob(tmb)
     entries.append(("tok.meta", 3, (len(tmb),), 0, o1, len(tmb), 0, 0))
 

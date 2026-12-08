@@ -223,8 +223,10 @@ int main(int argc, char **argv) {
         run_case("missing_tok_meta", 1, m_rename, (void *)"tok.meta");
         run_case("missing_d_emb", 1, m_rename, (void *)"d.emb.w");
         byte_t bver = {"cohere.cfg", 0, 99}, btok = {"cohere.cfg", 21 * 4 + 3, 1};
+        byte_t bdk = {"cohere.cfg", 5 * 4 + 1, 2}; /* dk_enc += 512 (> COHERE_MAX_DK=256) */
         run_case("cfg_bad_ver", 1, m_byte, &bver);
         run_case("cfg_eos_oob", 1, m_byte, &btok);
+        run_case("cfg_dk_gt_256", 1, m_byte, &bdk);
     } else {
     mut_t mu[] = {
         {NULL, 8, 0x7fffffff, 4, 0},                 /*  0 ntensors_huge */

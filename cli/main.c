@@ -43,7 +43,7 @@ static double now(void) {
 static double total_audio = 0, total_compute = 0;
 static char text[1 << 16];
 static int use_chunk = 0;
-static float chunk_s = 20.0f;
+static float chunk_s = 0.0f; /* 0 = model default (20 s Conformer, 30 s Cohere) */
 
 static int run(tstt_model *m, const char *id, const char *path) {
     float *a = NULL;
@@ -91,8 +91,9 @@ int main(int argc, char **argv) {
         else { first = i; break; }
     }
     if (!model || (!list && first >= argc)) {
-        fprintf(stderr, "usage: %s -m model.tstt [--dump DIR] [--q4-grouped] [--attn-f32] [--baseline] [--dequant] [--no-vnni] [--ctc] [--no-fp16] [--no-pos-cache] [--fast-lstm] [--no-file-rowsums]"
-                        " [-t threads] (-l list.tsv | file.wav ...)\n"
+        fprintf(stderr, "usage: %s -m model.tstt [--dump DIR] [--chunk] [--chunk-s SEC] [--lang CODE] [--verbatim|--clean]\n"
+                        "       [--q4-grouped] [--attn-f32] [--baseline] [--dequant] [--no-vnni] [--ctc] [--no-fp16]\n"
+                        "       [--no-pos-cache] [--fast-lstm] [--no-file-rowsums] [-t threads] (-l list.tsv | file.wav ...)\n"
                         "       %s serve [--port N] [--model FILE] ...   local app for the web app (--help for options)\n",
                 argv[0], argv[0]);
         return 2;

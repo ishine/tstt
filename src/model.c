@@ -1570,7 +1570,7 @@ typedef struct {
 static void chunk_worker(void *a, int task, int th) {
     chunk_job_t *j = (chunk_job_t *)a;
     const chunk_span_t sp = j->spans[task];
-    const size_t cap = (size_t)(sp.len / 400 + 256); /* >= 40 chars/sec + headroom */
+    const size_t cap = (size_t)sp.len / 100 + 1024; /* >= 160 bytes/sec + headroom (multi-byte UTF-8 safe) */
     char *buf = (char *)malloc(cap);
     if (!buf) return;
     if (tstt_transcribe_state(j->m, j->states[th], j->audio + sp.start, sp.len, buf, cap) < 0) {
@@ -1598,6 +1598,9 @@ int tstt_transcribe_chunked(tstt_model *m, const float *audio, int n_samples, fl
 #endif
     }
     if (max_chunk_s < 2.0f) max_chunk_s = 2.0f;
+#ifdef TSTT_COHERE
+    if (m->cohere && max_chunk_s > (float)COHERE_MAX_CLIP_S) max_chunk_s = (float)COHERE_MAX_CLIP_S;
+#endif
     const int CF = 320; /* 20 ms at 16 kHz */
     const int max_f = (int)(max_chunk_s * (16000.f / CF));
     const int max_s = max_f * CF;
@@ -1645,35 +1648,35 @@ int tstt_transcribe_chunked(tstt_model *m, const float *audio, int n_samples, fl
     tstt_state *def = m->def;
     if (def->nthreads <= 1 || n_sp <= 1) {
         /* Serial path (1 thread / MCU): reuses def->arena with zero extra states or text buffers. */
+        int sep_space = -1; /* -1 = undecided until first non-empty chunk (matches parallel path!) */
         for (int i = 0; i < n_sp && !err; i++) {
             const size_t prev_pos = pos;
-            if (pos > 0 && pos + 1 < out_cap) out[pos++] = ' ';
+            const int need_sp = pos > 0 && sep_space != 0;
+            if (need_sp && pos + 1 < out_cap) out[pos++] = ' ';
             const int r = tstt_transcribe_state(m, def, audio + spans[i].start, spans[i].len,
                                                 out + pos, out_cap > pos ? out_cap - pos : 0);
             if (r < 0) err = 1;
             else if (r == 0) pos = prev_pos;
             else {
 #ifdef TSTT_COHERE
-                if (m->cohere && prev_pos > 0 && cohere_no_space_join(def, out + pos)) {
-                    memmove(out + prev_pos, out + pos, (size_t)r);
-                    pos = prev_pos + (size_t)r;
-                } else
+                if (sep_space < 0) sep_space = m->cohere ? !cohere_no_space_join(def, out + pos) : 1;
+#else
+                if (sep_space < 0) sep_space = 1;
 #endif
-                    pos += (size_t)r;
+                pos += (size_t)r;
             }
         }
     } else {
-        /* Parallel path: share one immutable tstt_model across worker states on the existing tstt_pool. */
+        /* Parallel path: share one immutable tstt_model across one worker state per pool thread (arenas are lazy). */
         tstt_pool *pool = def->ctx.pool;
         const int saved_nt = def->nthreads;
-        const int nw = n_sp < saved_nt ? n_sp : saved_nt;
         tstt_state *states[64] = {0};
         char **texts = (char **)calloc((size_t)n_sp, sizeof(char *));
         if (!texts) { free(spans); return -1; }
         def->ctx.pool = NULL;
         def->nthreads = 1;
         states[0] = def;
-        for (int i = 1; i < nw; i++) {
+        for (int i = 1; i < saved_nt; i++) {
             states[i] = tstt_state_new(m);
             if (!states[i]) { err = 1; break; }
 #ifdef TSTT_COHERE
@@ -1689,7 +1692,7 @@ int tstt_transcribe_chunked(tstt_model *m, const float *audio, int n_samples, fl
         }
         def->ctx.pool = pool;
         def->nthreads = saved_nt;
-        for (int i = 1; i < nw; i++) tstt_state_free(states[i]);
+        for (int i = 1; i < saved_nt; i++) tstt_state_free(states[i]);
         if (!err) {
             int sep_space = 1;
 #ifdef TSTT_COHERE
