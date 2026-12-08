@@ -3,6 +3,7 @@
 The headline numbers, how they were measured, and what they do **not** show. Everything here is CPU-only.
 
 - [Same model, four engines (x86 desktop)](#same-model-four-engines-x86-desktop)
+- [Cohere Transcribe 2 Nano (456M, multilingual)](#cohere-transcribe-2-nano-456m-multilingual)
 - [Accuracy (LibriSpeech)](#accuracy-librispeech)
 - [Tiny model (13M)](#tiny-model-13m)
 - [Apple M2](#apple-m2)
@@ -78,6 +79,63 @@ competes with the host for the 8 vCPUs.
 The other engines are from the earlier pass. tstt has no chunking yet and its attention cost is O(T²), so its RTF on
 this 5-minute file is about 2.3× its short-utterance RTF (0.0418 vs 0.0181, both from the earlier pass). Split long recordings
 at silences (see the [README](../README.md#limitations)).
+
+## Cohere Transcribe 2 Nano (456M, multilingual)
+
+Same checkpoint, [`CohereLabs/cohere-transcribe-2.0-nano`](https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano)
+(24-layer FastConformer encoder with RoPE and SwiGLU, 4-layer GQA Transformer decoder, 456M parameters, 14 languages),
+8-bit weights. All timings are medians of 3 runs over 20 LibriSpeech clips (183.61 s of audio), or a single 10.02 s
+English clip from Cohere's test set (`en_us-1671__row_000110.wav`), warm page cache.
+
+<p align="center">
+  <img src="assets/benchmark-cohere.png" alt="Cohere Transcribe 2 Nano 8-bit throughput on Apple M2 and Intel Core Ultra 7 265K." width="640">
+</p>
+
+### Same machine: Apple M2 (head to head)
+
+Apple M2 MacBook (4 performance + 4 efficiency cores, 8 GB), macOS, 20 LibriSpeech clips (183.61 s):
+
+| Engine | Backend | Compute (183.6 s) | RTF | Speed | Binary / model / load |
+|---|---|---:|---:|---:|---|
+| **tstt** int8 | CPU, 4 threads (`sdot`) | **2.90 s** | **0.0158** | **63.3×** | 287 KB / 446 MB / 3.2 ms |
+| transcribe.cpp Q8_0 | Metal GPU | 4.48 s | 0.0244 | 41.0× | 9.9 MB / 503 MB / 478 ms (+7.7 s cold compile) |
+| **tstt** int8 | CPU, 1 thread (`sdot`) | 7.23 s | 0.0394 | 25.4× | 287 KB / 446 MB / 3.2 ms |
+| transcribe.cpp Q8_0 | CPU, 4 threads | 10.61 s | 0.0578 | 17.3× | 9.9 MB / 503 MB / 478 ms |
+| transcribe.cpp Q8_0 | CPU + Accelerate, 4t | 12.14 s | 0.0661 | 15.1× | 9.9 MB / 503 MB / 478 ms |
+| mlx-audio 8-bit | Metal GPU (Python) | 13.99 s | 0.0762 | 13.1× | Python + MLX / 568 MB / ~1.5 s |
+| transcribe.cpp Q8_0 | CPU, 1 thread | 31.47 s | 0.1714 | 5.8× | 9.9 MB / 503 MB / 478 ms |
+
+On the M2, tstt on 4 CPU threads is 3.66× faster than `transcribe.cpp` on 4 CPU threads, 1.54× faster than
+`transcribe.cpp` on Metal GPU, and 4.8× faster than `mlx-audio` on Metal GPU. On a 5-minute file (`300.6 s`) with
+`--chunk` (30 s chunks, 4 threads), tstt finishes in 4.27 s (70.4× real time). On a short 1.74 s clip at 4 threads,
+it takes 0.040 s (43.5× real time).
+
+### x86 desktop (Intel Core Ultra 7 265K, CPU only)
+
+Same WSL2 Ubuntu 24.04 machine as above (8 vCPUs, gcc 13.3). Converted with `--quant q8 --rowsums` (336 stored row
+sum tensors; model loads in 2.0 ms):
+
+| Kernel path | Threads | 10.02 s clip | Speed (10 s) | 20-clip list (183.61 s) | Speed (20 clips) |
+|---|---:|---:|---:|---:|---:|
+| **avx2+vnni** | 1 | 0.356 s | 28.1× | 6.821 s | 26.9× |
+| **avx2+vnni** | 4 | 0.122 s | 82.1× | 2.038 s | 90.1× |
+| **avx2+vnni** | 8 | **0.095 s** | **105.5×** | **1.767 s** | **103.9×** |
+| avx2 (`--no-vnni`) | 1 | 0.731 s | 13.7× | 12.526 s | 14.7× |
+| avx2 (`--no-vnni`) | 4 | 0.211 s | 47.5× | 3.524 s | 52.1× |
+| avx2 (`--no-vnni`) | 8 | 0.155 s | 64.6× | 2.621 s | 70.1× |
+
+### Accuracy and memory
+
+- **14-language FLEURS suite** (Cohere's official 28-clip test set, 2 clips per language, `tests/samples.json`):
+  - **fp32:** 28/28 exact match to NeMo fp32 (10.72% avg WER/CER).
+  - **fp16:** 56/56 exact match across clean and verbatim modes (10.72% avg WER/CER, 0.00 pp delta).
+  - **int8 (`q8`):** 10.54% avg WER/CER (22/28 verbatim, 23/28 clean, 25/28 auto-LID exact matches to fp32).
+  - **int4 (`q4`, group 32):** 11.28% avg WER/CER.
+- **English LibriSpeech** (200-clip `test-clean` subset): Cohere Nano `q8` 2.79% WER (`q4` 2.87%) vs Accurate 110M
+  3.98% and Tiny 13M 6.27% on the same 200 clips.
+- **Memory:** disjoint-lifetime arena overlay keeps the work arena at 12.54 MiB for a 10 s clip (~13.1 MiB peak dirty
+  RAM with mmap'd `q8` weights). WASM builds omit `-DTSTT_COHERE`, so `web/wasm/tstt-lib-relaxed.wasm` stays
+  unchanged at 130,316 bytes (0-byte delta).
 
 ## Accuracy (LibriSpeech)
 

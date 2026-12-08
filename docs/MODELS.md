@@ -1,28 +1,34 @@
 # Models
 
-tstt runs NVIDIA's open NeMo checkpoints after a one-time conversion to its own `.tstt` file. **The source repository
-does not include any model weights**: you download the checkpoint from NVIDIA's Hugging Face page and convert it
-locally. The exception is the local app installer (README, "Local app"): the GitHub release it downloads from carries
-`tiny.q8.tstt` and `accurate.q8.tstt`, converted with the commands below (`.github/workflows/release.yml`), with
-NVIDIA's attribution and the CC-BY-4.0 notice in `MODELS-LICENSE.txt` (written by `tools/release.sh`).
+tstt runs NVIDIA's open NeMo checkpoints and Cohere's open Transcribe 2 (`cohere_asr_v2`) checkpoints after a one-time
+conversion to its own `.tstt` file. **The source repository does not include any model weights**: you download the
+checkpoint from Hugging Face and convert it locally. The exception is the local app installer (README, "Local app"):
+the GitHub release it downloads from carries `tiny.q8.tstt` and `accurate.q8.tstt`, converted with the commands below
+(`.github/workflows/release.yml`), with NVIDIA's attribution and the CC-BY-4.0 notice in `MODELS-LICENSE.txt` (written
+by `tools/release.sh`).
 
-| | Tiny | Accurate |
-|---|---|---|
-| Checkpoint | [`nvidia/stt_en_conformer_ctc_small`](https://huggingface.co/nvidia/stt_en_conformer_ctc_small) | [`nvidia/parakeet-tdt_ctc-110m`](https://huggingface.co/nvidia/parakeet-tdt_ctc-110m) |
-| Architecture | Conformer, 16 blocks, d = 176, CTC | FastConformer, 17 blocks, d = 512, TDT (+ auxiliary CTC head) |
-| Parameters | 13.2M | 114M |
-| Licence | CC-BY-4.0 | CC-BY-4.0 |
-| `.nemo` download | 47 MB | 437 MB |
-| `.tstt` int8 | 13.9 MB | 116.5 MB (117.2 MB with row sums) |
-| WER, LibriSpeech clean / other (int8) | 3.49 / 7.89 | 2.40 / 5.30 |
-| Peak memory, 35 s clip | ~30–36 MiB | ~130–138 MiB |
+| | Tiny | Accurate | Multilingual (Cohere) |
+|---|---|---|---|
+| Checkpoint | [`nvidia/stt_en_conformer_ctc_small`](https://huggingface.co/nvidia/stt_en_conformer_ctc_small) | [`nvidia/parakeet-tdt_ctc-110m`](https://huggingface.co/nvidia/parakeet-tdt_ctc-110m) | [`CohereLabs/cohere-transcribe-2.0-nano`](https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano) |
+| Architecture | Conformer, 16 blocks, d = 176, CTC | FastConformer, 17 blocks, d = 512, TDT (+ auxiliary CTC head) | FastConformer (RoPE, SwiGLU), 24 enc (d = 768) + 4 dec (d = 1024, GQA) |
+| Parameters | 13.2M | 114M | 456M total (442.6M transcription) |
+| Languages | English | English | 14 languages + auto-detect |
+| Licence | CC-BY-4.0 | CC-BY-4.0 | Apache-2.0 |
+| Upstream download | 47 MB (`.nemo`) | 437 MB (`.nemo`) | ~915 MB (bf16 `.safetensors`) |
+| `.tstt` int8 | 13.9 MB | 116.5 MB (117.2 MB with row sums) | 444.8 MB (445.9 MB with row sums) |
+| Accuracy (int8) | 3.49 / 7.89 (LS clean / other) | 2.40 / 5.30 (LS clean / other) | 2.79 (200-clip LS clean), 10.54 avg (28-clip 14-lang FLEURS) |
+| Memory | ~30–36 MiB (35 s clip) | ~130–138 MiB (35 s clip) | 12.5 MiB work arena / ~13 MiB dirty (10 s clip) |
 
-Both checkpoints are published by NVIDIA under the
-[Creative Commons Attribution 4.0](https://creativecommons.org/licenses/by/4.0/) licence (as stated on their model
-cards). If you distribute a converted `.tstt` file, it is a derivative of NVIDIA's model: keep the attribution and
-the licence. Check the model card for the current terms.
+The two NVIDIA checkpoints are published under the
+[Creative Commons Attribution 4.0](https://creativecommons.org/licenses/by/4.0/) licence, and Cohere Transcribe 2 Nano
+is published under the [Apache 2.0](https://www.apache.org/licenses/LICENSE-2.0) licence (as stated on their model
+cards). If you distribute a converted `.tstt` file, keep the upstream attribution and licence. Check each model card
+for the current terms.
 
-Both are English-only. Accuracy on noisy, accented or telephone audio is much lower than on LibriSpeech (read speech).
+Tiny and Accurate are English-only. Cohere Transcribe 2 Nano supports 14 languages: Arabic (`ar`), Chinese (`zh`),
+Dutch (`nl`), English (`en`), French (`fr`), German (`de`), Greek (`el`), Italian (`it`), Japanese (`ja`), Korean
+(`ko`), Polish (`pl`), Portuguese (`pt`), Spanish (`es`), and Vietnamese (`vi`). Accuracy on noisy, accented or
+telephone audio is lower than on clean read speech.
 
 ## Converting
 
@@ -47,7 +53,20 @@ curl -fL https://huggingface.co/nvidia/parakeet-tdt_ctc-110m/resolve/main/parake
 .venv/bin/python tools/convert.py models/accurate models/accurate.q8.tstt --quant q8 --fold-ln --tdt
 # optional, x86 with AVX-VNNI: store the weight row sums so the model loads in ~1 ms instead of ~8 ms
 python3 tools/add_rowsums.py models/accurate.q8.tstt models/accurate.q8rs.tstt
+
+# Multilingual (Cohere Transcribe 2 Nano)
+# Download config.json, generation_config.json, processor_config.json, tokenizer.json, model.safetensors
+# from https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano into models/cohere-nano/
+.venv/bin/python tools/convert_cohere.py models/cohere-nano models/cohere_nano.q8.tstt --quant q8 --rowsums
 ```
+
+`tools/convert_cohere.py` reads `.safetensors` directly with `numpy` and `torch` (no `transformers` or `safetensors`
+package needed). It folds encoder BatchNorm into the depthwise convolutions in fp64, folds the 0.5 Macaron scale into
+FFN down projections, folds `1/sqrt(d_k)` into `q_norm`, fuses `encoder_bridge` into decoder cross-attention K/V
+(dropping 2.9M parameters and one GEMM per clip), and ties `embed_tokens` and `lm_head` into a single `d.emb.w`
+matrix. Pass `--rowsums` to include the 336 int32 `<name>.ws` tensors so x86 AVX-VNNI loads in ~2 ms. For Cohere
+456M models, prefer `--quant q8`: `--quant q4` shrinks the file to 257 MB on disk, but unpacking at load allocates
+~459 MB of private heap whereas mmap'd `q8` stays at ~13 MiB of dirty RAM.
 
 A `.nemo` file is a tar archive; the converter reads `model_config.yaml`, `model_weights.ckpt` and the vocabulary
 from the extracted directory. Conversion takes seconds (int4 with GPTQ: a few minutes). The extracted directory can
@@ -75,9 +94,11 @@ The converter also folds, exactly in fp32: xscale √d into the subsampling outp
 BatchNorm into the depthwise convolution, the 0.5 macaron factor into FFN linear2, and 1/√d_k into the query
 projection and the positional biases.
 
-Supported: NeMo Conformer-CTC with `striding` ×4 subsampling, and FastConformer with `dw_striding` ×8 subsampling,
-CTC or hybrid TDT/CTC. The converter rejects other variants with an assertion (another preprocessor, limited
-attention context, causal convolutions, ...). Other checkpoints of these two families may work but are untested.
+Supported: NeMo Conformer-CTC with `striding` ×4 subsampling, FastConformer with `dw_striding` ×8 subsampling (CTC or
+hybrid TDT/CTC), and Cohere Transcribe 2 (`cohere_asr_v2`, via `tools/convert_cohere.py`). Both converters reject
+unsupported variants with an assertion (another preprocessor, limited attention context, causal convolutions, ...).
+Other checkpoints of these families (including larger `cohere_asr_v2` checkpoints) should work when converted, though
+only the three checkpoints above have been tested end to end.
 
 ## The `.tstt` file format
 
@@ -95,16 +116,23 @@ Hyper-parameter 13 is the subsampling type (0 = `striding` ×4, 1 = `dw_striding
 **Version 1** has a CTC head only. **Version 2** (`--tdt`) adds a TDT head: hyper-parameters 14 and 15 are the
 prediction-network and joint hidden sizes, and the tensors `tdt.cfg` (max symbols, durations), `tdt.gx` (embedding ×
 W_ihᵀ + LSTM biases, one row per previous token), `tdt.whh.w`, `tdt.pred.*`, `tdt.enc.*` and `tdt.out.*`.
+**Version 3** (`tools/convert_cohere.py`) stores a `cohere_asr_v2` encoder-decoder model: `cohere.cfg` (versioned
+architecture parameters, prompt token IDs, and the supported language code table; no token IDs are hardcoded in C),
+`tok.meta` (`u16[V]` token classes for normal pieces, special tokens, and `<0xNN>` UTF-8 byte fallbacks), 128-bin
+`fe.window` and `fe.fb`, encoder layers `e{i}.*`, decoder layers `d{i}.*` with fused cross-KV, and the single tied
+`d.emb.w` matrix.
 
-`tools/add_rowsums.py` adds one raw-bytes tensor `<matrix>.ws` (N little-endian int32) per int8 per-channel matrix.
-The version and every existing tensor stay the same, so older engines read these files and ignore the extra tensors.
+`tools/add_rowsums.py` (or `--rowsums` in `convert_cohere.py`) adds one raw-bytes tensor `<matrix>.ws` (N little-endian
+int32) per int8 per-channel matrix. The version and every existing tensor stay the same, so older engines read these
+files and ignore the extra tensors.
 
 ### Validation
 
 The file is treated as untrusted input. At load tstt checks: header size and magic; the tensor count against the file
-size; every hyper-parameter's range and the front-end constants (80 mels, n_fft 512, hop 160, window 400); for every
-tensor a NUL-terminated name, a known dtype, 1–4 dimensions, a byte size matching dtype × shape, a 64-byte-aligned
-offset inside the file (overflow-safe), and for quantized tensors a group that divides K with a scale block of exactly
-the right size; every matrix and vector shape against the values implied by the hyper-parameters; stored row sums
-within the range a sum of K int8 values can have; and a bounded walk over the vocabulary. A malformed file returns
-NULL, never crashes; `make test` runs a crafted-file corpus and random mutations under AddressSanitizer.
+size; every hyper-parameter's range and the front-end constants (80 mels for v1/v2 or 128 mels for v3, n_fft 512,
+hop 160, window 400, plus head dimension caps such as `dk <= 256`); for every tensor a NUL-terminated name, a known
+dtype, 1–4 dimensions, a byte size matching dtype × shape, a 64-byte-aligned offset inside the file (overflow-safe),
+and for quantized tensors a group that divides K with a scale block of exactly the right size; every matrix and vector
+shape against the values implied by the hyper-parameters; stored row sums within the range a sum of K int8 values can
+have; and a bounded walk over the vocabulary and `cohere.cfg` tables. A malformed file returns NULL, never crashes;
+`make test` runs crafted-file corpora (including v3 `tinycohere`) and random mutations under AddressSanitizer.
