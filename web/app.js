@@ -16,7 +16,8 @@ const ui = { cube: $("cube"), setup: $("setup"), lines: $("lines"), hint: $("hin
   bench: $("bench"), benchToggle: $("bench-toggle"), benchClose: $("bench-close"), benchBackdrop: $("bench-backdrop"),
   benchBadge: $("bench-badge"), benchModelTag: $("bench-model-tag"), benchMetrics: $("bench-metrics"),
   benchX: $("bench-x"), benchXLbl: $("bench-x-lbl"), benchMs: $("bench-ms"), benchMsLbl: $("bench-ms-lbl"),
-  benchNote: $("bench-note"), benchRun: $("bench-run") };
+  benchNote: $("bench-note"), benchRun: $("bench-run"), benchSub: $("bench-sub"),
+  modelLine: $("model-line") };
 
 // ------------------------------------------------------------------ state
 // state: demo | idle | loading | listening | stopping | stopped | connecting / setup (local app not reachable)
@@ -425,7 +426,27 @@ function syncBenchLayout() {
   if (!benchState.userSet) setBenchOpen(!benchModalMode());
   else ui.benchBackdrop.hidden = !(benchState.open && benchModalMode());
 }
+// Which model family is in use: the benchmark panel shows the comparison measured on that model, and the line under
+// the transcript names the model that is actually running.
+function modelInUse() {
+  if (st.mode === "browser") {
+    const sp = engines.browser.spec;
+    return { family: sp.wasm === "cohere" ? "cohere" : "parakeet", full: sp.full || sp.label };
+  }
+  const name = (engines.local.hello && (engines.local.hello.web_default || engines.local.hello.default)) || "";
+  const fam = /cohere/i.test(name) ? "cohere" : "parakeet";
+  return { family: fam, full: name ? name.replace(/\.tstt$/, "") : "" };
+}
 function updateBenchMeta() {
+  const m = modelInUse();
+  if (ui.modelLine) {
+    const lang = st.mode === "browser" && engines.browser.spec.wasm === "cohere"
+      ? ` · ${COHERE_LANGS[engines.browser.language()] || engines.browser.language()}` : "";
+    ui.modelLine.innerHTML = m.full ? `Model: <b>${m.full}</b>${lang}` : "";
+  }
+  for (const el of document.querySelectorAll("#bench [data-for]")) el.hidden = el.dataset.for !== m.family;
+  if (ui.benchSub) ui.benchSub.textContent = m.family === "cohere"
+    ? "Cohere Nano · same model, other engines" : "Parakeet 110M int8 · 1 CPU core";
   if (!ui.benchModelTag) return;
   if (st.mode === "browser") {
     const b = engines.browser;

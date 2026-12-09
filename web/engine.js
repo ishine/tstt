@@ -20,10 +20,10 @@ import { pickVariant, canThread } from "./tstt-wasm.js";
 // initial language of a Cohere model ("auto" = detect). `desktop`: warn before downloading it on a phone.
 // ?model=tiny|accurate|best picks one, ?model=URL loads another file (?wasm=cohere for a Cohere file).
 export const MODELS = {
-  tiny: { id: "tiny", label: "Tiny", note: "fastest", url: "models/ctc_small.q8.tstt", bytes: 13939686 },
-  accurate: { id: "accurate", label: "Accurate", note: "English", url: "models/accurate.q8.tstt.json", bytes: 116518407,
+  tiny: { id: "tiny", label: "Tiny", full: "NVIDIA Conformer-CTC Small · 13M · int8", note: "fastest", url: "models/ctc_small.q8.tstt", bytes: 13939686 },
+  accurate: { id: "accurate", label: "Accurate", full: "NVIDIA Parakeet TDT-CTC · 110M · int8", note: "English", url: "models/accurate.q8.tstt.json", bytes: 116518407,
     flags: 0, live: { max_seg_s: 20 } },
-  best: { id: "best", label: "Best", note: "14 languages, desktop", url: "models/cohere_nano.q4.tstt.json",
+  best: { id: "best", label: "Best", full: "Cohere Transcribe 2 Nano · 456M · 4-bit", note: "14 languages, desktop", url: "models/cohere_nano.q4.tstt.json",
     bytes: 257251836, flags: 0, wasm: "cohere", lang: "en", desktop: true,
     live: { max_seg_s: 20 } }, // default live settings, kept after measuring alternatives (docs/WEB.md, Live mode)
 };
@@ -252,6 +252,7 @@ export function modelLabel(name) {
   if (!name) return "";
   if (/accurate|parakeet|pk110/i.test(name)) return "Accurate model";
   if (/tiny|ctc_small/i.test(name)) return "Tiny model";
+  if (/cohere/i.test(name)) return "Cohere Transcribe 2 Nano";
   return name.replace(/\.tstt$/, "");
 }
 
