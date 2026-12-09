@@ -66,7 +66,11 @@ FFN down projections, folds `1/sqrt(d_k)` into `q_norm`, fuses `encoder_bridge` 
 (dropping 2.9M parameters and one GEMM per clip), and ties `embed_tokens` and `lm_head` into a single `d.emb.w`
 matrix. Pass `--rowsums` to include the 336 int32 `<name>.ws` tensors so x86 AVX-VNNI loads in ~2 ms. For Cohere
 456M models, prefer `--quant q8`: `--quant q4` shrinks the file to 257 MB on disk, but unpacking at load allocates
-~459 MB of private heap whereas mmap'd `q8` stays at ~13 MiB of dirty RAM.
+~459 MB of private heap whereas mmap'd `q8` stays at ~13 MiB of dirty RAM. `--q4-grouped` does not keep the weights
+4-bit either: it unpacks them to int8 with per-group scales (535 MB peak RSS vs 491 MB without it on x86, and 1.9x
+slower in WASM), so it is only useful for A/B measurements. The web app's Best model uses the `q4` file without it:
+there is no mmap in a browser, so the 257 MB file stays in WASM memory next to the unpacked int8 weights (~690 MB),
+while a `q8` file would need ~480 MB but a 446 MB download.
 
 A `.nemo` file is a tar archive; the converter reads `model_config.yaml`, `model_weights.ckpt` and the vocabulary
 from the extracted directory. Conversion takes seconds (int4 with GPTQ: a few minutes). The extracted directory can

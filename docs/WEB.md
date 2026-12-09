@@ -25,12 +25,16 @@ decode seconds) and the number of threads.
 
 In the browser tab a small switch picks the model:
 
-| | Tiny | Accurate |
-|---|---|---|
-| Model | Conformer-CTC, 13M parameters, int8 | Parakeet TDT-CTC 110M (FastConformer, TDT head), int8 |
-| Download (once, then Cache Storage) | 13.9 MB, one file | 116.5 MB, 5 chunks of ≤ 24 MiB |
-| WER, 120 LibriSpeech test utterances (WASM engine) | 4.42% | 2.88% |
-| Speed, Chrome on an Apple M2, 4 threads | ~200× real time | ~90× real time |
+| | Tiny | Accurate | Best (desktop) |
+|---|---|---|---|
+| Model | Conformer-CTC, 13M parameters, int8 | Parakeet TDT-CTC 110M (FastConformer, TDT head), int8 | Cohere Transcribe 2 Nano, 456M, 4-bit (group 32), 14 languages |
+| Download (once, then Cache Storage) | 13.9 MB, one file | 116.5 MB, 5 chunks of ≤ 24 MiB | 257.3 MB, 11 chunks of ≤ 24 MiB, plus its own ~190 KB library build |
+| WASM memory | ~34 MB | ~121 MB | ~690 MB (up to ~740 MB with 30 s utterances) |
+| WER, 120 LibriSpeech test utterances (WASM engine) | 4.42% | 2.88% | |
+| WER, Svarah (Indian-accented English, 6,656 clips) | 18.66% ¹ | 11.04% ¹ | 6.95% (WASM engine, the page's configuration) |
+| Speed, Chrome, 4 threads | ~200× real time (M2) | ~90× (M2), ~115× (Core Ultra 7 265K) | ~30× (Core Ultra 7 265K) |
+
+¹ native engine (docs/BENCHMARKS.md).
 
 Tiny is the default on every device; the page remembers the last choice. The first tap after picking a model
 downloads it, and the cube assembling is the progress bar, with a **Cancel** button (or Esc). Chunks already
@@ -42,6 +46,14 @@ persistent storage (`navigator.storage.persist()`; Chrome decides silently, Fire
 the browser exposes it), picking Accurate shows "Accurate is a 117 MB download (once). On mobile data? Tap the cube
 to download, or pick Tiny."
 
+**Best** is Cohere Transcribe 2 Nano (Cohere, Apache-2.0), opt-in and meant for desktop browsers. On a phone, picking
+it says that it is for desktop browsers (257 MB download, about 700 MB of memory) and that it may not load; it is not
+blocked. When Best is picked, a small language menu appears under the switch: English (the default, the same as
+`--lang en`), Auto-detect, or one of its 14 languages (`tstt_set_language`; the choice is remembered). Its transcripts
+are punctuated and cased. The model runs on separate builds of the library (`wasm/tstt-lib-cohere-*.wasm`, with the
+Cohere runtime compiled in), which the page fetches only for Best, so Tiny and Accurate users download exactly what
+they did before. Switching between Best and the other models starts a new engine worker, which frees Best's memory.
+
 ## Run it locally
 
 ```sh
@@ -50,8 +62,9 @@ python3 web/serve.py            # http://127.0.0.1:8000/ : serves web/, and /mod
 ```
 
 The browser tab needs `models/ctc_small.q8.tstt` (Tiny; see README, Quick start: `tools/convert.py ... --quant q8
---fold-ln`, then name the file `ctc_small.q8.tstt`) and, for Accurate, `models/accurate.q8.tstt` (README: the
-`--tdt` conversion). The dev server serves Accurate as chunks generated on the fly: `models/accurate.q8.tstt.json`
+--fold-ln`, then name the file `ctc_small.q8.tstt`), for Accurate, `models/accurate.q8.tstt` (README: the
+`--tdt` conversion), and for Best, `models/cohere_nano.q4.tstt` (`tools/convert_cohere.py models/cohere-nano
+models/cohere_nano.q4.tstt --quant q4 --group 32 --rowsums`; served as chunks like Accurate). The dev server serves Accurate as chunks generated on the fly: `models/accurate.q8.tstt.json`
 (manifest) and `.part0` … `.part4`, the same bytes `web/tools/split_model.py` writes for deployment.
 `python3 web/serve.py --coi` sends the cross-origin isolation headers itself (otherwise the service worker adds
 them, as on GitHub Pages); `--throttle-mbit N` limits model downloads to N Mbit/s, to watch a slow download.
@@ -74,7 +87,8 @@ The old demo page (`demo/run.sh` without `--web`, http://127.0.0.1:8765/, served
 `web/worklet.js` is shared by both pages.
 
 URL parameters, for testing: `?mode=browser|local`, `?port=N`, `?variant=simd128|relaxed` (force a WASM build),
-`?model=tiny|accurate` (or `?model=URL`, another model file), `?threads=N` (1 = the single-threaded build), `?nosw`
+`?model=tiny|accurate|best` (or `?model=URL`, another model file; add `&wasm=cohere` for a Cohere file), `?threads=N`
+(1 = the single-threaded build), `?nosw`
 (no service worker, so no cross-origin isolation and one thread), `?nocoi` (service worker, but no isolation reload).
 
 ## The local app (`tstt serve`)
@@ -207,6 +221,7 @@ macos-arm64 304 KB, macos-x86_64 355 KB, linux-x86_64 393 KB, linux-arm64 284 KB
 | `worklet.js` | AudioWorklet: microphone → 16 kHz, 50 ms chunks (windowed-sinc resampler) |
 | `wasm/tstt-lib-{simd128,relaxed}.wasm` | built by `wasm/build.sh` (a WASI reactor: no `main`, it exports `malloc`, `free`, `tstt_load_from_memory_ex`, `tstt_transcribe`, `tstt_info`, `tstt_free`, `tstt_set_threads`). Committed, so the static site deploys as is. Rebuild with `make wasm` after changing `src/`. |
 | `wasm/tstt-lib-{simd128,relaxed}-mt.wasm` | the same with threads (wasm32-wasip1-threads: imported shared memory, 32 MiB initial, 1 GiB maximum; exports `wasi_thread_start`). Used when the page is cross-origin isolated. |
+| `wasm/tstt-lib-cohere-*.wasm` | the four builds above with the Cohere Transcribe 2 runtime (`-DTSTT_COHERE`; they also export `tstt_set_language` and `tstt_set_mode`; the `-mt` builds have a 2 GiB maximum memory). Fetched only for the Best model. |
 | `sw.js` | service worker: network first for the page's files, falling back to the last copy, so the page also opens offline; adds COOP/COEP to the page's responses (cross-origin isolation, for the threaded build). The engine worker keeps the models in Cache Storage itself. |
 | `demo/` | the demo clip (AAC in .m4a, 113 KB) and `demo.json` (words + times, band levels) |
 | `serve.py` | dev server (stdlib): `/models/*.tstt` from `models/`, chunks + manifest on the fly, `--coi`, `--throttle-mbit` |
@@ -218,8 +233,8 @@ else SIMD128 (Safari). A browser without WASM SIMD gets a plain error message.
 
 ## Hosting the models
 
-`MODELS` in `web/engine.js` holds one URL per model (default: same origin, `models/ctc_small.q8.tstt` and
-`models/accurate.q8.tstt.json`, relative to the page). The repository does not ship weights, so the public page needs
+`MODELS` in `web/engine.js` holds one URL per model (default: same origin, `models/ctc_small.q8.tstt`,
+`models/accurate.q8.tstt.json` and `models/cohere_nano.q4.tstt.json`, relative to the page). The repository does not ship weights, so the public page needs
 them hosted. Limits that matter (December 2026): GitHub rejects files over **100 MB** in a repository (and warns over
 50 MB), so the 116.5 MB Accurate file cannot go into a Pages repository as one file; a Pages site may be up to 1 GB.
 Cloudflare Pages allows 25 MiB per file.
@@ -230,8 +245,11 @@ writes `accurate.q8.tstt.json` and five chunks of ≤ 24 MiB (under every limit 
 into the WASM heap and caches it under `<chunk URL>?sha=<hash>`, so a new model version never matches an old chunk
 (old chunks are deleted after a successful load). The file is never assembled anywhere but in the engine's memory.
 This keeps the CSP (`connect-src 'self'`) and the "nothing from third parties" promise, and needs no CORS. The models
-are NVIDIA's CC-BY-4.0 checkpoints, which may be redistributed with attribution. Tiny (13.9 MB) stays one file; any
-model can be chunked.
+are NVIDIA's CC-BY-4.0 checkpoints, which may be redistributed with attribution; Best is Cohere's Transcribe 2 Nano
+(`CohereLabs/cohere-transcribe-2.0-nano`, Apache-2.0), converted by the Pages workflow with
+`tools/convert_cohere.py --quant q4 --group 32 --rowsums` and split into 11 chunks; `MODELS-LICENSE.txt` next to the
+models credits both. Tiny (13.9 MB) stays one file; any model can be chunked. The three models together are ~388 MB,
+under the 1 GB limit of a Pages site.
 
 Other origins, checked with `curl -H "Origin: https://example.github.io"`:
 * **GitHub Releases: does not work from a web page.** `github.com/<owner>/<repo>/releases/download/...` answers 302
@@ -285,6 +303,9 @@ it takes longer, the next one starts when it ends. Measured with 46 s of LibriSp
 | M2, WebKit, Accurate, 1 thread | 123 / 230 ms | 214 ms | 284 ms |
 | M2, WebKit, Accurate, 4 threads | 71 / 108 ms | 112 ms | 97 ms |
 | Core Ultra 7 265K, Chrome, Accurate, SIMD128, 1 / 4 threads | 171 / 336, 66 / 121 ms | 414, 142 ms | 441, 117 ms |
+| Core Ultra 7 265K, Chrome, Accurate, relaxed, 1 / 4 threads | 125 / 238, 51 / 87 ms | 269, 124 ms | 295, 82 ms |
+| Core Ultra 7 265K, Chrome, Best, relaxed, 1 thread | 312 / 680 ms | 620 ms | 947 ms |
+| Core Ultra 7 265K, Chrome, Best, relaxed, 4 threads | 150 / 254 ms | 309 ms | 320 ms |
 
 Partial latency: a partial's arrival minus the moment its last audio sample was pushed. Final latency counts from
 when the segmenter could close the segment (end of speech + 700 ms of silence), so the user sees a final ~0.8–1.2 s
@@ -297,6 +318,17 @@ any threaded run, Accurate in Chrome). Worst case measured: Firefox, Accurate, o
 continuous speech: longest partial decode 1.44 → 0.99 s, worst final latency 3.8 → 3.1 s (median 1.1–1.2 s either
 way), WER 2.14% → 2.49% (one more cut through a word). File transcription through the test hook turns it off, so its
 segments are deterministic.
+
+**Best model (Cohere, encoder-decoder).** Every partial re-runs the encoder and the autoregressive decoder on the
+whole utterance, so it costs more than with the CTC/TDT models, but with 4 threads (30× real time) a 10 s utterance
+re-decodes in ~0.3 s and the 250 ms schedule holds: partials median 150 ms behind the audio, finals ~0.3 s after the
+silence rule, as with Accurate on one thread. On one thread (9× real time) the adaptive cap lowers the segment cap to
+~9 s. Measured on the same 46.5 s stream, one thread (one run each): adaptive cap off (fixed 20 s cap): final after
+the silence rule 850 ms median, worst final 2.57 s after the end of speech, longest partial 1.08 s; default (adaptive
+cap on): 620 ms, 2.01 s, 0.95 s; partials every 500 ms instead of 250 ms: 664 ms, 2.11 s, 0.97 s (fewer, later
+partials); a 600 ms decode target instead of 1 s: 575 ms, 2.02 s, 0.85 s. The defaults stay (same live settings as
+Accurate); the single-thread case only applies without cross-origin isolation. WER of the live run: 4.42% in every
+configuration (Accurate 5.31% on the same stream).
 
 **TSTT_FLAG_FAST_LSTM** (vectorized LSTM sigmoid/tanh in the TDT decoder) was measured and is not enabled: 1.4%
 faster in Node (156.7 s of audio: 4.95 → 4.88 s relaxed, 11.35 → 11.18 s SIMD128), with identical transcripts on all
@@ -324,6 +356,9 @@ Notes:
   the LAN (http://192.168…) gets no microphone. Use the public https page.
 * Phones: Accurate needs ~121 MB of WASM memory, plus ~250 MB more for a moment while it downloads (see Memory). It
   may not fit on low-end phones, one reason Tiny is the default.
+* Best needs ~690 MB of WASM memory (the 257 MB file stays in memory next to its weights unpacked to int8; a browser
+  has no mmap) and a 2 GiB maximum for the threaded build. It is offered on phones with a warning only; iOS Safari
+  limits a tab's memory and may reload the page. Not tested on a phone, nor in Firefox or Safari.
 
 ## Numbers
 
@@ -360,6 +395,18 @@ Intel Core Ultra 7 265K, Windows 11, Chrome 159 (same page and audio; `simd128`/
 |---|---|---|---|
 | Tiny | 56 / 181 | 75 / 214 | 436 / 46 ms |
 | Accurate | 23 / 81 | 33 / 107 | 534 / 262 ms |
+| Accurate (Chrome, December 2026 rerun) | | 33 / 115 | 950 / 329 ms |
+| Best (Cohere Nano, 4-bit) | 3.6 / 13.5 | 8.9 / 29.9 | 2.4 / 1.3 to 1.9 s; 22.6 s at 100 Mbit/s |
+
+Best: WASM memory 683 MB (one thread) / 686 MB (four), 724 to 727 MB after the live run; the Chrome processes peak
+1.3 to 1.5 GB above the idle page during the first load (chunks waiting for GC, Cache Storage writes) and settle
+~1.1 GB above it. Loading from the cache takes 1.3 to 1.9 s because the 257 MB file is read from Cache Storage and
+copied into the heap, and its 4-bit weights are unpacked to int8 (Accurate: 0.3 s). Every build and thread count gave the same
+WER on the 20 utterances, 3.39% (Accurate 5.42%). Node 24 on the same machine (Windows, 20
+LibriSpeech clips, 156.5 s, median of 3): relaxed 6.9× / 24.9× (1 / 4 threads), SIMD128 3.6× / 13.8× (25.5× with 8
+threads); the `q8` file runs at the same speed (6.9× / 25.1×) in 483 MB, and `TSTT_FLAG_Q4_GROUPED` is slower and
+bigger (3.7× / 15.1×, 757 MB), see BENCHMARKS.md. Native on the same CPU (WSL2): about 27× on one thread (one 10.4 s clip). On x86, relaxed SIMD was
+about 2× faster than SIMD128 for Best in both Chrome and Node.
 
 Node and native numbers use the same 20 utterances one by one (157 s); the browser numbers the 141 s recording
 above. On the M2, the browser with 4 threads is ~3× slower than native with 4 threads (Accurate: 90× vs 285×), and
@@ -415,7 +462,12 @@ segmenter, worklet and one ~150 KiB `.wasm`. Local app (Accurate, native): ~58×
 .venv/bin/python web/tests/test_web.py        # headless Chrome via Playwright: both tabs, fake mic, cache, no
                                               # third-party requests; Accurate: isolation, threads, chunks, cancel +
                                               # resume, model switch (~3 min; needs: uv pip install playwright)
+.venv/bin/python web/tests/test_web_best.py   # Best model in headless Chrome: Cohere build, chunks, cache, finals
+                                              # vs Node, language picker, phone warning, switch back (no native
+                                              # build needed; runs on Windows too)
+.venv/bin/python web/tests/test_parity.py --model models/cohere_nano.q4.tstt   # Cohere builds vs WASM CLI vs native
 .venv/bin/python web/tests/bench_web.py --live  # the benchmark tables above (Chrome, Firefox, WebKit; ~1 h)
+                                              # --models best --no-native on Windows (RSS through psutil)
 node demo/tests/test_resampler.mjs            # the shared AudioWorklet resampler
 .venv/bin/python web/tests/test_local_app.py  # Local app tab vs `tstt serve` and vs demo/server.py, both models,
                                               # headless Chrome; refused origin; second tab (~2 min)

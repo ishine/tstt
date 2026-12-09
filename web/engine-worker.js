@@ -1,6 +1,6 @@
 // In-browser engine worker: the tstt WASM library + the segmenter, speaking the same messages as demo/server.py.
 //
-// main -> {type:"load", seq, wasmUrls, threads, model: {id, url, bytes, flags, live}, cacheName}
+// main -> {type:"load", seq, wasmUrls, threads, model: {id, url, bytes, flags, live, lang}, cacheName}
 //         download the model (or read it from Cache Storage) and load it; the WASM module is created on the first
 //         load and kept. A model URL ending in .json is a chunked model (web/tools/split_model.py): the manifest
 //         lists chunks with their SHA-256; each chunk is checked and written straight into the WASM heap.
@@ -13,6 +13,9 @@
 // worker -> {type:"partial"|"final", seg, text, decode_ms, seg_sec, audio_start, audio_end[, reason, lag_ms]}
 // main -> {type:"stop"}            worker -> finals of the rest, then {type:"stopped", segments, audio_sec, peak_db, floor_db}
 // main -> {type:"memory"}          worker -> {type:"memory", heap, arena, pos_cache}
+// main -> {type:"lang", lang}      Cohere models: transcription language ("en", ..., "auto"), from the next decode on
+// One worker runs one library build (wasmUrls: the default or the Cohere build); the page starts a new worker to
+// switch builds.
 // worker -> {type:"error", message, phase}
 //
 // Decode scheduling follows demo/server.py: finals first; the current utterance is re-decoded ("partial") at most
@@ -194,6 +197,7 @@ async function load(m) {
   try {
     await createEngine(m);
     const r = await loadModel(m.model, m.cacheName, ctl.signal);
+    if (m.model.lang && eng.cohere) eng.setLanguage(m.model.lang);
     engThreads = eng.threads();
     modelName = m.model.url.split("/").pop().replace(/\.json$/, "");
     modelId = m.model.id || modelName;
@@ -276,6 +280,7 @@ self.onmessage = async (e) => {
     if (m.type === "load") await load(m);
     else if (m.type === "cancel") { if (abort) abort.abort(); }
     else if (m.type === "memory") post({ type: "memory", ...(eng ? eng.memory_bytes() : {}) });
+    else if (m.type === "lang") { if (eng && eng.model && eng.cohere) eng.setLanguage(m.lang); }
     else if (m.type === "start") {
       if (!eng || !eng.model) throw new Error("model not loaded");
       cfg = { ...DEFAULTS, ...modelLive, ...(m.config || {}) };

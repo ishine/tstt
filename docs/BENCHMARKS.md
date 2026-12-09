@@ -134,8 +134,9 @@ sum tensors; model loads in 2.0 ms):
 - **English LibriSpeech** (200-clip `test-clean` subset): Cohere Nano `q8` 2.79% WER (`q4` 2.87%) vs Accurate 110M
   3.98% and Tiny 13M 6.27% on the same 200 clips.
 - **Memory:** disjoint-lifetime arena overlay keeps the work arena at 12.54 MiB for a 10 s clip (~13.1 MiB peak dirty
-  RAM with mmap'd `q8` weights). WASM builds omit `-DTSTT_COHERE`, so `web/wasm/tstt-lib-relaxed.wasm` stays
-  unchanged at 130,316 bytes (0-byte delta).
+  RAM with mmap'd `q8` weights). The default WASM library builds omit `-DTSTT_COHERE`, so
+  `web/wasm/tstt-lib-relaxed.wasm` stays unchanged at 130,316 bytes; the web app's Best model loads separate Cohere
+  builds (below).
 
 ### Indian-accented English (Svarah)
 
@@ -148,6 +149,7 @@ every row (`tools/bench_svarah.py`):
 |---|---|---|---:|
 | Whisper large-v3 (1.55B) | Hugging Face transformers, fp16, GPU | 3.1 GB | **6.41%** |
 | **Cohere Transcribe 2 Nano (456M)** | **tstt** int8, `--lang en` | 446 MB | **6.85%** |
+| Cohere Transcribe 2 Nano (456M) | tstt int4 (group 32), `--lang en` | 257 MB | 6.97% |
 | Whisper large-v3-turbo (809M) | Hugging Face transformers, fp16, GPU | 1.6 GB | 7.45% |
 | parakeet-tdt_ctc-110m (Accurate) | tstt int8 | 117 MB | 11.04% |
 | stt_en_conformer_ctc_small (Tiny) | tstt int8 | 14 MB | 18.66% |
@@ -167,6 +169,23 @@ ahead of Whisper large-v3-turbo. Whisper ran with `openai/whisper-large-v3` and 
 only its accuracy is compared here, not its speed. The tstt models ran on an Apple M2 as 8 single-thread processes
 (9.6 h of audio in 46 s for Tiny, 105 s for Accurate and 656 s for Cohere Nano). Earlier papers report 7.1 to 7.2%
 for Whisper large-v3 on Svarah with their own scripts; the table above uses one script for every model.
+
+Cohere Nano by weight format and engine build, full Svarah, `--lang en` (the M2 rows are those above; x86: Intel Core
+Ultra 7 265K, WSL2, 8 single-thread processes; WASM: the web app's library, `tstt-lib-cohere-relaxed-mt.wasm`, 4
+threads, Node 24, which is the Best model's configuration in the browser):
+
+| Weights | Engine | WER | Wall time (9.6 h of audio) |
+|---|---|---:|---:|
+| int8 (`q8`) | native, Apple M2 | 6.85% | 656 s |
+| int8 (`q8`) | native, x86 (AVX-VNNI) | 6.83% | 342 s |
+| int4 (`q4`), unpacked to int8 at load | native, x86 | 6.97% | 367 s |
+| int4 (`q4`), `--q4-grouped` | native, x86 | 6.96% | 1,382 s |
+| int4 (`q4`), unpacked to int8 at load | **WASM** (relaxed SIMD, 4 threads) | **6.95%** | 589 s (2 processes) |
+
+The WASM transcripts are identical to the native `q4` ones on 6,332 of 6,656 clips (the rest differ by a word or a
+punctuation mark, see WEB.md for why). 4-bit costs 0.1 to 0.15 points against 8-bit; `--q4-grouped` gives the same
+accuracy as the default 4-bit path but is 3.8× slower natively, 1.9× slower in WASM, and uses more memory, because it
+also unpacks the weights to int8 (with per-group scales).
 
 ## Accuracy (LibriSpeech)
 
@@ -244,6 +263,29 @@ The full engine compiled to WebAssembly (WASI), single-threaded, run in **Node**
 | Apple M2, Node 24 | relaxed SIMD | 0.0129 | ~2.4× slower |
 | Apple M2, Node 24 | SIMD128 | 0.0266 | |
 | Core Ultra 7 265K, Node on Windows | SIMD128 | 0.0185 | ~2.2× slower |
+
+Cohere Transcribe 2 Nano (Best model of the web app) through the browser library (`web/tests/bench_wasm.mjs`), Node
+24.22 on Windows 11, Intel Core Ultra 7 265K, 20 LibriSpeech test-clean clips (156.5 s), `--lang en`, median of 3
+(grouped 1-thread rows: 1 run). WASM memory is the size of the linear memory after the run (it never shrinks, so it
+is the peak):
+
+| Weights | Build | 1 thread | 4 threads | 8 threads | WASM memory | Load |
+|---|---|---:|---:|---:|---:|---:|
+| int4 (`q4`, 257 MB) | relaxed SIMD | 6.9× | 24.9× | | 705 to 708 MiB | 1.0 s |
+| int4 (`q4`) | SIMD128 | 3.6× | 13.8× | 25.5× | 705 to 715 MiB | 1.0 s |
+| int4 (`q4`), `TSTT_FLAG_Q4_GROUPED` | relaxed SIMD | 3.7× | 15.1× | | 754 to 757 MiB | 0.5 s |
+| int4 (`q4`), `TSTT_FLAG_Q4_GROUPED` | SIMD128 | 3.1× | 11.9× | 21.6× | 754 to 763 MiB | 0.5 s |
+| int8 (`q8`, 446 MB) | relaxed SIMD | 6.9× | 25.1× | | 480 to 483 MiB | 0.1 s |
+| int8 (`q8`) | SIMD128 | 3.6× | 13.9× | 25.6× | 480 to 490 MiB | 0.1 s |
+| Accurate 110M, int8, for comparison | relaxed SIMD | 25.8× | 108.7× | | 126 to 133 MiB | 0.03 s |
+| Accurate 110M, int8 | SIMD128 | 13.1× | 52.3× | | 126 to 133 MiB | 0.03 s |
+
+A browser has no mmap, so the whole file sits in WASM memory; a `q4` file is then unpacked next to it (the int8 copy
+is what the kernels use), which is why it needs more memory than a `q8` file at the same speed. On this x86 CPU,
+relaxed SIMD was about 2× faster than SIMD128 for both models, unlike the earlier measurement in WASM.md (about 5%
+slower on x86 V8). Native on the same CPU runs Cohere `q4` at about 27× on one thread, so
+one WASM thread is ~4× slower than native here (relaxed SIMD), more than the 2.2 to 2.5× of the smaller models.
+Chrome numbers are in [WEB.md](WEB.md#numbers).
 
 WASM transcripts are identical across hosts and builds, and the fp32 WASM build matches the PyTorch reference on all
 5,559 LibriSpeech test utterances. The browser build (web app, both models, optional threads) is measured in [WEB.md](WEB.md#numbers).

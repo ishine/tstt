@@ -25,7 +25,8 @@ flowchart LR
 src/tstt.h        public API: load / load_ex flags / transcribe / transcribe_chunked / language & mode / WAV helper
 src/model.c       .tstt loader (mmap) with full validation, Conformer forward pass, greedy CTC and greedy TDT decoding
 src/cohere.inc    Cohere Transcribe 2 (v3) loader, RoPE + QK-Norm + SwiGLU encoder, 4L GQA decoder (included when
-                  -DTSTT_COHERE is set; omitted in WASM builds)
+                  -DTSTT_COHERE is set; omitted in the default WASM library builds, included in the
+                  web/wasm/tstt-lib-cohere-*.wasm builds and the WASM CLI)
 src/frontend.c    log-mel front ends: 80-bin NeMo and 128-bin Cohere Slaney (own real FFT)
 src/kernels.c     every hot loop: f32 / f16 / int8 GEMM, activation quantization, LayerNorm, softmax, SiLU, GLU,
                   depthwise and subsampling convolutions, int4 unpack, LSTM cell; written once over simd.h and

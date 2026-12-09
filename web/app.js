@@ -1,7 +1,8 @@
 // tstt web app: one page, one cube. Idle: the cube replays a recorded demo. Tap: listen and transcribe, with the
 // engine either in this browser (WebAssembly worker) or in the local app on 127.0.0.1. Same UI for both.
 import { Cube } from "./cube.js";
-import { BrowserEngine, LocalEngine, Mic, micError, loopbackPermission, MODELS, DEFAULT_MODEL, DEFAULT_PORT, defaultThreads } from "./engine.js";
+import { BrowserEngine, LocalEngine, Mic, micError, loopbackPermission, MODELS, DEFAULT_MODEL, DEFAULT_PORT, defaultThreads,
+  COHERE_LANGS } from "./engine.js";
 
 const $ = (id) => document.getElementById(id);
 const params = new URLSearchParams(location.search);
@@ -11,11 +12,12 @@ const SR = 16000;
 
 const ui = { cube: $("cube"), setup: $("setup"), lines: $("lines"), hint: $("hint"), copy: $("copy"), sound: $("sound"),
   status: $("status"), copyCmd: $("copy-cmd"), waiting: $("waiting"), tabs: [$("tab-browser"), $("tab-local")],
-  cancel: $("cancel"), models: [...document.querySelectorAll("#models button")],
+  cancel: $("cancel"), models: [...document.querySelectorAll("#models button")], lang: $("lang"),
   bench: $("bench"), benchToggle: $("bench-toggle"), benchClose: $("bench-close"), benchBackdrop: $("bench-backdrop"),
   benchBadge: $("bench-badge"), benchModelTag: $("bench-model-tag"), benchMetrics: $("bench-metrics"),
   benchX: $("bench-x"), benchXLbl: $("bench-x-lbl"), benchMs: $("bench-ms"), benchMsLbl: $("bench-ms-lbl"),
-  benchNote: $("bench-note"), benchRun: $("bench-run") };
+  benchNote: $("bench-note"), benchRun: $("bench-run"), benchSub: $("bench-sub"),
+  modelLine: $("model-line") };
 
 // ------------------------------------------------------------------ state
 // state: demo | idle | loading | listening | stopping | stopped | connecting / setup (local app not reachable)
@@ -24,13 +26,14 @@ const st = { mode: "browser", state: "boot", finals: [], partial: "", lastFinalS
 window.tsttWeb = st; // for the automated tests (web/tests/test_web.py)
 const log = (ev) => { st.events.push(Object.assign({ t: performance.now() }, ev)); if (st.events.length > 4000) st.events.splice(0, 1000); };
 
-// model: ?model=tiny|accurate (or a URL), else the last choice, else Tiny
+// model: ?model=tiny|accurate|best (or a URL), else the last choice, else Tiny
 const modelParam = params.get("model");
 let savedModel = null;
 try { savedModel = localStorage.getItem("tstt-model"); } catch (_) {}
 const engines = {
   browser: new BrowserEngine({ model: modelParam in MODELS ? modelParam : savedModel || DEFAULT_MODEL,
-    modelUrl: modelParam && !(modelParam in MODELS) ? modelParam : undefined, variant: params.get("variant") || undefined,
+    modelUrl: modelParam && !(modelParam in MODELS) ? modelParam : undefined, modelWasm: params.get("wasm") || undefined,
+    variant: params.get("variant") || undefined,
     threads: defaultThreads(params.get("threads")) }),
   local: new LocalEngine({ port }),
 };
@@ -81,7 +84,8 @@ function status() {
     const b = engines.browser;
     parts.push("on this device", "0 bytes of audio sent");
     if (spd) parts.push(`<span class="spd">${spd}</span>`);
-    parts.push(b.isLoaded() || cachedModel || !b.spec.bytes ? b.label : `${b.label} (${mb(b.spec.bytes)})`);
+    const lang = b.spec.wasm === "cohere" ? `, ${COHERE_LANGS[b.language()] || b.language()}` : "";
+    parts.push(b.isLoaded() || cachedModel || !b.spec.bytes ? b.label + lang : `${b.label} (${mb(b.spec.bytes)}${lang})`);
     if (b.isLoaded() && b.info.threads > 1) parts.push(`${b.info.threads} threads`);
   } else {
     parts.push(`local app · 127.0.0.1:${port}`, "audio stays on this computer");
@@ -103,6 +107,7 @@ function setState(s) {
   ui.copy.hidden = !(s === "stopped" && st.finals.join(" ").trim());
   if (s !== "loading") ui.cancel.hidden = true;
   for (const b of ui.models) b.disabled = ["loading", "listening", "stopping"].includes(s);
+  ui.lang.disabled = ["loading", "listening", "stopping"].includes(s);
   if (ui.benchRun && !benchState.running) ui.benchRun.disabled = ["loading", "listening", "stopping"].includes(s);
   document.body.classList.toggle("local", st.mode === "local");
   cube.dim = s === "setup" ? 1 : 0;
@@ -302,8 +307,12 @@ async function setModel(id, user = false) {
   for (const x of ui.models) x.setAttribute("aria-checked", String(x.dataset.model === b.modelId));
   if (user) { try { localStorage.setItem("tstt-model", b.modelId); } catch (_) {} }
   st.audioSec = st.decodeSec = 0;
+  ui.lang.hidden = b.spec.wasm !== "cohere";
+  if (!ui.lang.hidden) ui.lang.value = b.language();
   cachedModel = b.isLoaded() || await b.isCached();
-  if (user && !cachedModel && b.spec.bytes > 50e6 && (phone || metered()))
+  if (user && b.spec.desktop && phone)
+    hint(`${b.spec.label} is for desktop browsers: a ${mb(b.spec.bytes)} download and about 700 MB of memory. On a phone it may not load; Tiny or Accurate work everywhere.`);
+  else if (user && !cachedModel && b.spec.bytes > 50e6 && (phone || metered()))
     hint(`${b.spec.label} is a ${mb(b.spec.bytes)} download (once). On mobile data? Tap the cube to download, or pick Tiny.`);
   else if (user && ["demo", "idle", "stopped"].includes(st.state))
     hint(cachedModel ? `${b.label}: tap the cube to talk` : `Tap the cube to download the ${b.label} (${mb(b.spec.bytes)}) and talk`);
@@ -312,9 +321,22 @@ async function setModel(id, user = false) {
 for (const x of ui.models) {
   x.onclick = () => { if (!x.disabled) setModel(x.dataset.model, true); };
   x.onkeydown = (e) => {
-    if (e.key === "ArrowRight" || e.key === "ArrowLeft") { const o = ui.models.find((y) => y !== x); o.focus(); o.click(); }
+    if (e.key !== "ArrowRight" && e.key !== "ArrowLeft") return;
+    const n = ui.models.length, o = ui.models[(ui.models.indexOf(x) + (e.key === "ArrowRight" ? 1 : n - 1)) % n];
+    o.focus(); o.click();
   };
 }
+// language of the Best model (Cohere Transcribe 2): English by default, or auto-detect / one of its 14 languages
+for (const [code, name] of Object.entries(COHERE_LANGS)) ui.lang.add(new Option(name, code));
+try {
+  const saved = localStorage.getItem("tstt-lang");
+  if (saved && saved in COHERE_LANGS) for (const id in engines.browser.models) if (engines.browser.models[id].wasm === "cohere") engines.browser.setLanguage(saved, id);
+} catch (_) {}
+ui.lang.onchange = () => {
+  engines.browser.setLanguage(ui.lang.value);
+  try { localStorage.setItem("tstt-lang", ui.lang.value); } catch (_) {}
+  status();
+};
 ui.cancel.onclick = () => engines.browser.cancel();
 
 function teardownMic() { if (mic) { mic.close(); mic = null; } }
@@ -404,7 +426,27 @@ function syncBenchLayout() {
   if (!benchState.userSet) setBenchOpen(!benchModalMode());
   else ui.benchBackdrop.hidden = !(benchState.open && benchModalMode());
 }
+// Which model family is in use: the benchmark panel shows the comparison measured on that model, and the line under
+// the transcript names the model that is actually running.
+function modelInUse() {
+  if (st.mode === "browser") {
+    const sp = engines.browser.spec;
+    return { family: sp.wasm === "cohere" ? "cohere" : "parakeet", full: sp.full || sp.label };
+  }
+  const name = (engines.local.hello && (engines.local.hello.web_default || engines.local.hello.default)) || "";
+  const fam = /cohere/i.test(name) ? "cohere" : "parakeet";
+  return { family: fam, full: name ? name.replace(/\.tstt$/, "") : "" };
+}
 function updateBenchMeta() {
+  const m = modelInUse();
+  if (ui.modelLine) {
+    const lang = st.mode === "browser" && engines.browser.spec.wasm === "cohere"
+      ? ` · ${COHERE_LANGS[engines.browser.language()] || engines.browser.language()}` : "";
+    ui.modelLine.innerHTML = m.full ? `Model: <b>${m.full}</b>${lang}` : "";
+  }
+  for (const el of document.querySelectorAll("#bench [data-for]")) el.hidden = el.dataset.for !== m.family;
+  if (ui.benchSub) ui.benchSub.textContent = m.family === "cohere"
+    ? "Cohere Nano · same model, other engines" : "Parakeet 110M int8 · 1 CPU core";
   if (!ui.benchModelTag) return;
   if (st.mode === "browser") {
     const b = engines.browser;

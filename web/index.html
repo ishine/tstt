@@ -35,8 +35,10 @@
     <canvas id="gl" aria-hidden="true"></canvas>
     <div id="models" class="seg mini" role="radiogroup" aria-label="Model">
       <button role="radio" aria-checked="true" data-model="tiny" title="Tiny model: 14 MB download, fastest">Tiny <small>14 MB · fastest</small></button>
-      <button role="radio" aria-checked="false" data-model="accurate" title="Accurate model: 117 MB download, best accuracy">Accurate <small>117 MB · best</small></button>
+      <button role="radio" aria-checked="false" data-model="accurate" title="Accurate model: 117 MB download, English">Accurate <small>117 MB</small></button>
+      <button role="radio" aria-checked="false" data-model="best" title="Best model: Cohere Transcribe 2 Nano, 257 MB download, 14 languages, for desktop browsers">Best <small>257 MB · desktop</small></button>
     </div>
+    <select id="lang" class="mini-select" aria-label="Language of the Best model" hidden></select>
     <button id="cube" aria-label="Start listening"></button>
     <div id="setup" hidden>
       <p class="setup-title">Start the local app on this computer</p>
@@ -54,11 +56,12 @@
       <div class="b-head">
         <div>
           <div class="b-eyebrow">Benchmarks</div>
-          <div class="b-sub">Parakeet 110M int8 · 1 CPU core</div>
+          <div id="bench-sub" class="b-sub">Parakeet 110M int8 · 1 CPU core</div>
         </div>
         <button id="bench-close" class="b-close" aria-label="Hide benchmarks" title="Hide benchmarks">&times;</button>
       </div>
 
+      <div data-for="parakeet">
       <div class="b-group">
         <div class="b-ghead"><span>1 h of audio</span><span class="b-delta">1.9&times; ONNX · 5&times; ggml</span></div>
         <div class="b-row b-win">
@@ -99,6 +102,47 @@
         </div>
       </div>
 
+      </div>
+      <div data-for="cohere" hidden>
+        <div class="b-group">
+          <div class="b-ghead"><span>1 h of audio <small>(M2)</small></span><span class="b-delta">1.5&times; GPU · 3.7&times; CPU</span></div>
+          <div class="b-row b-win">
+            <div class="b-meta"><span class="b-name">tstt (CPU)</span><span class="b-val">~57 s</span></div>
+            <div class="b-track"><div class="b-fill" style="width: 20.8%;"></div></div>
+          </div>
+          <div class="b-row">
+            <div class="b-meta"><span class="b-name">transcribe.cpp (GPU)</span><span class="b-val">~1m 28s</span></div>
+            <div class="b-track"><div class="b-fill" style="width: 32.1%; background: rgba(255, 255, 255, 0.26);"></div></div>
+          </div>
+          <div class="b-row">
+            <div class="b-meta"><span class="b-name">transcribe.cpp (CPU)</span><span class="b-val">~3m 28s</span></div>
+            <div class="b-track"><div class="b-fill" style="width: 75.9%; background: rgba(255, 255, 255, 0.16);"></div></div>
+          </div>
+          <div class="b-row">
+            <div class="b-meta"><span class="b-name">mlx-audio (GPU)</span><span class="b-val">~4m 34s</span></div>
+            <div class="b-track"><div class="b-fill" style="width: 100%; background: rgba(255, 255, 255, 0.16);"></div></div>
+          </div>
+        </div>
+        <div class="b-group">
+          <div class="b-ghead"><span>Indian English <small>(WER)</small></span><span class="b-delta">&asymp; Whisper large</span></div>
+          <div class="b-row">
+            <div class="b-meta"><span class="b-name">Whisper large-v3</span><span class="b-val">6.41%</span></div>
+            <div class="b-track"><div class="b-fill" style="width: 58.1%; background: rgba(255, 255, 255, 0.26);"></div></div>
+          </div>
+          <div class="b-row b-win">
+            <div class="b-meta"><span class="b-name">tstt Best (4-bit)</span><span class="b-val">6.95%</span></div>
+            <div class="b-track"><div class="b-fill" style="width: 63.0%;"></div></div>
+          </div>
+          <div class="b-row">
+            <div class="b-meta"><span class="b-name">Whisper turbo</span><span class="b-val">7.45%</span></div>
+            <div class="b-track"><div class="b-fill" style="width: 67.5%; background: rgba(255, 255, 255, 0.16);"></div></div>
+          </div>
+          <div class="b-row">
+            <div class="b-meta"><span class="b-name">tstt Accurate</span><span class="b-val">11.04%</span></div>
+            <div class="b-track"><div class="b-fill" style="width: 100%; background: rgba(255, 255, 255, 0.16);"></div></div>
+          </div>
+        </div>
+      </div>
       <div class="b-live">
         <div class="b-ghead"><span>This device</span><span id="bench-model-tag" class="b-tag">Tiny · 14 MB</span></div>
         <div id="bench-metrics" class="b-metrics" hidden>
@@ -118,6 +162,7 @@
 
   <div id="text" aria-live="polite" aria-atomic="false"><div id="lines"></div></div>
 
+  <div id="model-line" aria-live="polite"></div>
   <div id="row">
     <span id="chip" title="Recorded output of the tstt engine (Accurate model) on a synthetic voice, replayed at the times the engine produced each word">demo · recorded engine output</span>
     <button id="sound" class="icon" aria-pressed="false" aria-label="Play the demo sound">

@@ -15,14 +15,24 @@ import { pickVariant, canThread } from "./tstt-wasm.js";
 // send CORS headers and be added to connect-src in index.html's CSP; see docs/WEB.md). A URL ending in .json is a
 // chunked model: a manifest written by web/tools/split_model.py, listing chunks (each under the 25-100 MB per-file
 // limits of static hosts) with their SHA-256. `bytes` is shown before the download starts. `live` overrides the live
-// decoding settings (engine-worker.js DEFAULTS). ?model=tiny|accurate picks one, ?model=URL loads another file.
+// decoding settings (engine-worker.js DEFAULTS). `wasm: "cohere"` loads the Cohere builds of the library
+// (web/wasm/tstt-lib-cohere-*.wasm), only for that model, so the default page does not download them; `lang` is the
+// initial language of a Cohere model ("auto" = detect). `desktop`: warn before downloading it on a phone.
+// ?model=tiny|accurate|best picks one, ?model=URL loads another file (?wasm=cohere for a Cohere file).
 export const MODELS = {
-  tiny: { id: "tiny", label: "Tiny", note: "fastest", url: "models/ctc_small.q8.tstt", bytes: 13939686 },
-  accurate: { id: "accurate", label: "Accurate", note: "best", url: "models/accurate.q8.tstt.json", bytes: 116518407,
+  tiny: { id: "tiny", label: "Tiny", full: "NVIDIA Conformer-CTC Small · 13M · int8", note: "fastest", url: "models/ctc_small.q8.tstt", bytes: 13939686 },
+  accurate: { id: "accurate", label: "Accurate", full: "NVIDIA Parakeet TDT-CTC · 110M · int8", note: "English", url: "models/accurate.q8.tstt.json", bytes: 116518407,
     flags: 0, live: { max_seg_s: 20 } },
+  best: { id: "best", label: "Best", full: "Cohere Transcribe 2 Nano · 456M · 4-bit", note: "14 languages, desktop", url: "models/cohere_nano.q4.tstt.json",
+    bytes: 257251836, flags: 0, wasm: "cohere", lang: "en", desktop: true,
+    live: { max_seg_s: 20 } }, // default live settings, kept after measuring alternatives (docs/WEB.md, Live mode)
 };
 export const DEFAULT_MODEL = "tiny";
 const CACHE_NAME = "tstt-models-v1";
+// The languages of Cohere Transcribe 2 (tstt_set_language codes), for the language picker of the Best model.
+export const COHERE_LANGS = { en: "English", auto: "Auto-detect", ar: "Arabic", zh: "Chinese", nl: "Dutch",
+  fr: "French", de: "German", el: "Greek", it: "Italian", ja: "Japanese", ko: "Korean", pl: "Polish",
+  pt: "Portuguese", es: "Spanish", vi: "Vietnamese" };
 export const DEFAULT_PORT = 8765;
 
 // Threads for the in-browser engine: only on a cross-origin isolated page (the threaded build needs shared memory).
@@ -41,15 +51,18 @@ class Emitter {
 }
 
 export class BrowserEngine extends Emitter {
-  constructor({ model, modelUrl, variant, threads } = {}) {
+  constructor({ model, modelUrl, modelWasm, variant, threads } = {}) {
     super();
     this.kind = "browser";
     this.variant = variant || pickVariant();
     this.threads = threads || defaultThreads();
     this.models = Object.fromEntries(Object.entries(MODELS).map(([k, v]) => [k, { ...v }]));
-    if (modelUrl) this.models.custom = { id: "custom", label: modelUrl.split("/").pop(), note: "", url: modelUrl, bytes: 0 };
+    if (modelUrl) this.models.custom = { id: "custom", label: modelUrl.split("/").pop(), note: "", url: modelUrl, bytes: 0,
+      wasm: modelWasm || "" };
     this.setModel(modelUrl ? "custom" : (model in this.models ? model : DEFAULT_MODEL));
     this.worker = null;
+    this.flavor = "";      // the library build the worker runs: "" (default) or "cohere" (web/wasm/tstt-lib-cohere-*)
+    this.threadWorkers = [];
     this.info = null;      // the "loaded" message of the model in the worker
     this.loaded = null;    // promise of the load in progress
     this.seq = 0;
@@ -78,9 +91,20 @@ export class BrowserEngine extends Emitter {
     return this.worker;
   }
 
+  // Stop the engine worker and its thread workers: frees the WASM memory (switching between the default and the
+  // Cohere library builds; a WebAssembly memory never shrinks, so after the Cohere model it would stay at ~700 MB).
+  _terminate() {
+    if (!this.worker) return;
+    this.worker.terminate();
+    for (const t of this.threadWorkers) t.terminate();
+    this.worker = null; this.threadWorkers = []; this.info = null;
+    if (this._load) this._load({ type: "error", phase: "load", message: "cancelled", cancelled: true });
+  }
+
   // A thread worker of the threaded WASM build, connected to the engine worker by `port` (tstt-thread.js).
   _thread(port) {
     const t = new Worker(new URL("tstt-thread.js", import.meta.url), { type: "module" });
+    this.threadWorkers.push(t);
     t.onerror = (e) => console.warn("tstt thread worker failed:", e.message); // the engine times out and uses one thread
     t.postMessage({ type: "port", port }, [port]);
   }
@@ -90,7 +114,10 @@ export class BrowserEngine extends Emitter {
     if (this.isLoaded()) return Promise.resolve(this.info);
     if (this.loaded && this.loadingId === this.modelId) return this.loaded;
     if (!this.supported()) return Promise.reject(new Error("This browser cannot run WebAssembly SIMD. Try a current Chrome, Firefox or Safari, or the Local app tab."));
-    const w = this._worker(), seq = ++this.seq, spec = this.spec;
+    const spec = this.spec, flavor = spec.wasm || "";
+    if (this.worker && this.flavor !== flavor) this._terminate();
+    this.flavor = flavor;
+    const w = this._worker(), seq = ++this.seq;
     this.loadingId = this.modelId;
     this.loaded = new Promise((resolve, reject) => {
       this._load = (m) => {
@@ -100,12 +127,20 @@ export class BrowserEngine extends Emitter {
         else reject(Object.assign(new Error(m.message), { cancelled: !!m.cancelled }));
       };
     });
-    const v = this.variant;
+    const v = (flavor ? flavor + "-" : "") + this.variant;
     w.postMessage({ type: "load", seq, variant: v, threads: this.threads, cacheName: CACHE_NAME,
       wasmUrls: { st: new URL(`wasm/tstt-lib-${v}.wasm`, import.meta.url).href,
         mt: new URL(`wasm/tstt-lib-${v}-mt.wasm`, import.meta.url).href },
-      model: { id: spec.id, url: this.url(), bytes: spec.bytes, flags: spec.flags || 0, live: spec.live || {} } });
+      model: { id: spec.id, url: this.url(), bytes: spec.bytes, flags: spec.flags || 0, live: spec.live || {},
+        lang: spec.wasm === "cohere" ? this.language(spec.id) : undefined } });
     return this.loaded;
+  }
+  // Language of a Cohere model (the picker's choice, else the model's default). setLanguage applies it at once if
+  // that model is loaded, else at its next load.
+  language(id = this.modelId) { return (this.langs && this.langs[id]) || this.models[id].lang || "auto"; }
+  setLanguage(lang, id = this.modelId) {
+    (this.langs ||= {})[id] = lang;
+    if (this.worker && this.info && this.info.id === id) this.worker.postMessage({ type: "lang", lang });
   }
   // Stop a download in progress (prepare() rejects with .cancelled). Chunks already downloaded stay cached.
   cancel() { if (this.worker && this.loaded) this.worker.postMessage({ type: "cancel" }); }
@@ -217,6 +252,7 @@ export function modelLabel(name) {
   if (!name) return "";
   if (/accurate|parakeet|pk110/i.test(name)) return "Accurate model";
   if (/tiny|ctc_small/i.test(name)) return "Tiny model";
+  if (/cohere/i.test(name)) return "Cohere Transcribe 2 Nano";
   return name.replace(/\.tstt$/, "");
 }
 
