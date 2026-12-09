@@ -17,7 +17,8 @@
 #   tstt-<os>-<arch>            the binary (CLI + `tstt serve`)
 #   tiny.q8.tstt                the Tiny model (13.9 MB)    from $MODELS_DIR/tiny.q8.tstt or ctc_small.q8.tstt
 #   accurate.q8.tstt            the Accurate model (117 MB) from $MODELS_DIR/accurate.q8.tstt or pk110t.q8.tstt
-#   MODELS-LICENSE.txt          NVIDIA attribution and the CC-BY-4.0 notice for the converted models
+#   cohere_nano.q8.tstt         Cohere Transcribe 2 Nano (446 MB, install.sh --multilingual) from $MODELS_DIR/cohere_nano.q8.tstt
+#   MODELS-LICENSE.txt          NVIDIA and Cohere attribution and the CC-BY-4.0 / Apache-2.0 notices
 #   install.sh                  copy of web/install.sh
 #   SHA256SUMS                  sha256 of every file above
 set -eu
@@ -92,6 +93,8 @@ tiny=$(pick tiny.q8.tstt ctc_small.q8.tstt)
 acc=$(pick accurate.q8.tstt pk110t.q8.tstt)
 if [ -n "$tiny" ]; then cp "$tiny" "$out/tiny.q8.tstt"; else echo "warning: no Tiny model in $models" >&2; fi
 if [ -n "$acc" ]; then cp "$acc" "$out/accurate.q8.tstt"; else echo "warning: no Accurate model in $models" >&2; fi
+coh=$(pick cohere_nano.q8.tstt)
+if [ -n "$coh" ]; then cp "$coh" "$out/cohere_nano.q8.tstt"; else echo "warning: no Cohere model in $models" >&2; fi
 cat > "$out/MODELS-LICENSE.txt" <<'EOF'
 tstt models: attribution and licence
 ====================================
@@ -111,6 +114,18 @@ Changes made: the weights were converted to the .tstt format with tools/convert.
 https://github.com/spelabs-ai/tstt (layer norms folded into the following linear layers, weights quantized to int8
 per output channel). The conversion changes the outputs slightly (see docs/MODELS.md in that repository for the
 measured word error rates). NVIDIA does not endorse tstt.
+
+cohere_nano.q8.tstt is a converted (int8-quantized) version of Cohere's Transcribe 2 Nano checkpoint. The model is
+Cohere's work; tstt only converts and runs it.
+
+  cohere_nano.q8.tstt  CohereLabs/cohere-transcribe-2.0-nano
+                       https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano
+
+Published by Cohere under the Apache License 2.0, https://www.apache.org/licenses/LICENSE-2.0 .
+Changes made: converted to the .tstt format with tools/convert_cohere.py of https://github.com/spelabs-ai/tstt
+(BatchNorm and scale folds, cross-attention projections merged with the encoder bridge, weights quantized to int8
+per output channel). The conversion changes the outputs slightly (see docs/BENCHMARKS.md in that repository).
+Cohere does not endorse tstt.
 
 If you redistribute these files, keep this notice with them.
 EOF

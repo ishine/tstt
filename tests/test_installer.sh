@@ -8,7 +8,9 @@
 #    checks the binary and the model; re-runs with --accurate (Tiny is skipped, Accurate added);
 # 3. a mirror with one corrupted model: the installer must fail and install nothing;
 # 4. the real thing: `curl | sh` without --no-start (it starts `tstt serve` on a free port), then a WebSocket client
-#    (tests/ws_client.py) streams speech.wav and must get a transcript; then the server is stopped.
+#    (tests/ws_client.py) streams speech.wav and must get a transcript; then the server is stopped;
+# 5. if DIST has cohere_nano.q8.tstt: re-run with --multilingual, start `tstt serve`, the web default must be the
+#    Cohere model, and a WebSocket session (lang en, then a bad language) must transcribe / be refused.
 # Needs: sh, curl, python3 (standard library only).
 set -eu
 dist=$(cd "${1:?usage: tests/test_installer.sh DIST_DIR [speech.wav]}" && pwd)
@@ -67,5 +69,25 @@ if [ -n "$wav" ]; then
     else bad "WebSocket session"; cat "$work/ws.json"; fi
 fi
 pkill -f "$H3/.tstt/bin/tstt serve" 2>/dev/null || true
+
+if [ -f "$dist/cohere_nano.q8.tstt" ]; then
+    if inst "$H" "$base" --multilingual --no-start > "$work/out5" 2>&1 && grep -q "tiny.q8.tstt: already installed" "$work/out5" \
+        && [ -f "$H/.tstt/models/cohere_nano.q8.tstt" ]; then ok "re-run with --multilingual: Tiny skipped, Cohere added"
+    else bad "re-run with --multilingual"; cat "$work/out5"; fi
+    port=$(freeport)
+    HOME="$H" "$H/.tstt/bin/tstt" serve --port "$port" > "$work/out6" 2>&1 &
+    pids="$pids $!"
+    i=0; until curl -fs "http://127.0.0.1:$port/health" > "$work/health2" 2>/dev/null; do i=$((i+1)); [ $i -gt 600 ] && break; sleep 0.1; done
+    if [ -n "$wav" ]; then
+        if python3 "$here/tests/ws_client.py" --port "$port" --pace 0 --lang en --origin https://tstt.spelabs.ai "$wav" > "$work/ws2.json" \
+            && grep -q '"model": "cohere_nano.q8.tstt"' "$work/ws2.json"; then
+            ok "multilingual session (web default = Cohere, lang en): $(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d["finals"], "finals |", d["text"][:100])' "$work/ws2.json")"
+        else bad "multilingual session"; cat "$work/ws2.json" "$work/out6"; fi
+        if python3 "$here/tests/ws_client.py" --port "$port" --pace 0 --lang xx --origin https://tstt.spelabs.ai "$wav" > "$work/ws3.json" 2>&1; then :; fi
+        if grep -q "unsupported language" "$work/ws3.json"; then ok "unknown language refused: unsupported language 'xx'"
+        else bad "unknown language not refused"; cat "$work/ws3.json"; fi
+    fi
+    kill $(echo $pids | awk '{print $NF}') 2>/dev/null || true
+fi
 [ $fail -eq 0 ] && echo "INSTALLER TEST PASSED" || echo "INSTALLER TEST FAILED"
 exit $fail

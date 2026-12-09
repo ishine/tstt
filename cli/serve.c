@@ -39,7 +39,7 @@
 #include "ws.h"
 
 #ifndef TSTT_VERSION
-#define TSTT_VERSION "0.2.0-dev"
+#define TSTT_VERSION "0.3.0-dev"
 #endif
 #ifndef MSG_NOSIGNAL
 #define MSG_NOSIGNAL 0
@@ -61,6 +61,7 @@ static struct {
     double interval_ms;
     seg_params seg;
     const char *model_path;
+    const char *lang;      /* --lang: language of a Cohere model when the page does not send one ("en" by default) */
     const char *dirs[16];
     int ndirs;
     char origins[MAX_ORIGINS][256];
@@ -107,6 +108,7 @@ typedef struct job {
     long long total_samples;  /* J_STOP stats */
     double peak_db, floor_db;
     char name[256];           /* J_FILE */
+    char lang[16];            /* J_LOAD / J_FILE: language the page asked for ("" = --lang) */
 } job;
 
 static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
@@ -224,15 +226,21 @@ static int find_model(const char *name) {
     return -1;
 }
 
-/* Default (old demo page) = the Tiny int8 model if present; web default = the most accurate int8 model present
- * (same rule as demo/server.py web_model), else the default. */
+/* Default (old demo page) = the Tiny int8 model if present; web default = the most accurate model present: a Cohere
+ * Transcribe 2 model (installed with install.sh --multilingual; int8 before 4-bit), else the Accurate int8 model (same
+ * rule as demo/server.py web_model), else the default. */
 static void pick_defaults(void) {
     static const char *tiny[] = {"tiny.q8.tstt", "ctc_small.q8.tstt"};
     static const char *acc[] = {"accurate.q8.tstt", "pk110t.q8.tstt", "pk110.q8.tstt"};
     default_model = web_model = -1;
     for (size_t k = 0; k < sizeof tiny / sizeof *tiny && default_model < 0; k++) default_model = find_model(tiny[k]);
     if (default_model < 0 && nmodels) default_model = 0;
-    web_model = find_model("accurate.q8.tstt");
+    web_model = find_model("cohere_nano.q8.tstt");
+    for (int i = 0; i < nmodels && web_model < 0; i++)
+        if (strstr(models[i].name, "cohere") && strstr(models[i].name, ".q8.")) web_model = i;
+    for (int i = 0; i < nmodels && web_model < 0; i++)
+        if (strstr(models[i].name, "cohere")) web_model = i;
+    if (web_model < 0) web_model = find_model("accurate.q8.tstt");
     for (int i = 0; i < nmodels && web_model < 0; i++)
         if (strstr(models[i].name, "parakeet") && strstr(models[i].name, ".q8.")) web_model = i;
     for (size_t k = 1; k < sizeof acc / sizeof *acc && web_model < 0; k++) web_model = find_model(acc[k]);
@@ -262,6 +270,11 @@ static tstt_model *get_model(int i) {
         snprintf(e->info, sizeof e->info, "%s threads=%d", tstt_info(e->m), tstt_get_threads(e->m));
     }
     return e->m;
+}
+
+/* engine thread: the language of a Cohere model for this request (other models ignore it). 0 = ok. */
+static int set_lang(int mi, const char *lang) {
+    return tstt_set_language(models[mi].m, lang && lang[0] ? lang : cfg.lang);
 }
 
 static char text_out[1 << 16];
@@ -322,6 +335,7 @@ static void file_seg_cb(void *ud, const float *audio, long long n, long long sta
 static void run_file(job *j) {
     double t0 = now();
     if (!get_model(j->model)) { send_error(j->gen, "could not load the model"); return; }
+    if (set_lang(j->model, j->lang)) { send_error(j->gen, "unsupported language"); return; }
     if (j->n > TSTT_MAX_SAMPLES) { send_error(j->gen, "file longer than 1 hour"); return; }
     file_ctx fc = {j->gen, j->model, 0, 0};
     if (seg_offline(&cfg.seg, j->audio, j->n, file_seg_cb, &fc)) { send_error(j->gen, "out of memory"); return; }
@@ -403,6 +417,8 @@ static void *engine_thread(void *arg) {
         sb_init(&b);
         if (j->kind == J_LOAD) {
             tstt_model *m = get_model(j->model);
+            int bad_lang = m && set_lang(j->model, j->lang);
+            if (bad_lang) m = NULL;
             pthread_mutex_lock(&mu);
             if (j->gen == session_gen) {
                 if (m) {
@@ -415,6 +431,8 @@ static void *engine_thread(void *arg) {
                     sb_puts(&b, ",\"info\":");
                     sb_json_str(&b, e->info, strlen(e->info));
                     sb_puts(&b, ",\"load_ms\":"); sb_json_num(&b, e->load_ms, 1);
+                    const char *L = j->lang[0] ? j->lang : cfg.lang;
+                    sb_puts(&b, ",\"lang\":"); sb_json_str(&b, L, strlen(L));
                     sb_puts(&b, "}");
                     send_text(j->gen, &b);
                 } else {
@@ -429,7 +447,8 @@ static void *engine_thread(void *arg) {
                     }
                     pthread_mutex_unlock(&mu);
                     char msg[400];
-                    snprintf(msg, sizeof msg, "could not load %s (not a valid .tstt file?)", models[j->model].name);
+                    if (bad_lang) snprintf(msg, sizeof msg, "unsupported language '%s'", j->lang[0] ? j->lang : cfg.lang);
+                    else snprintf(msg, sizeof msg, "could not load %s (not a valid .tstt file?)", models[j->model].name);
                     send_error(j->gen, msg);
                 }
             } else pthread_mutex_unlock(&mu);
@@ -481,6 +500,7 @@ static int ws_fd = -1;
 static unsigned ws_gen;
 static int pending_file = -1; /* model index after a "file" message, until its binary frame */
 static char pending_name[256];
+static char pending_lang[16];
 
 static void final_cb(void *ud, const float *audio, long long n, long long start, long long end, const char *reason) {
     (void)ud;
@@ -514,6 +534,7 @@ static void send_hello(unsigned gen) {
     if (default_model >= 0) sb_json_str(&b, models[default_model].name, strlen(models[default_model].name)); else sb_puts(&b, "null");
     sb_puts(&b, ",\"web_default\":");
     if (web_model >= 0) sb_json_str(&b, models[web_model].name, strlen(models[web_model].name)); else sb_puts(&b, "null");
+    sb_puts(&b, ",\"lang\":"); sb_json_str(&b, cfg.lang, strlen(cfg.lang));
     sb_puts(&b, ",\"config\":{\"interval_ms\":"); sb_json_num(&b, cfg.interval_ms, 3);
     sb_puts(&b, ",\"silence_ms\":"); sb_json_num(&b, cfg.seg.silence_ms, 3);
     sb_puts(&b, ",\"max_seg_s\":"); sb_json_num(&b, cfg.seg.max_seg_s, 3);
@@ -523,8 +544,13 @@ static void send_hello(unsigned gen) {
 }
 
 static void on_text(const char *s, size_t n) {
-    json_field f[3] = {{"type", 0, "", 0}, {"model", 0, "", 0}, {"name", 0, "", 0}};
-    if (json_get_fields(s, n, f, 3)) { send_error(ws_gen, "bad JSON"); return; }
+    json_field f[4] = {{"type", 0, "", 0}, {"model", 0, "", 0}, {"name", 0, "", 0}, {"lang", 0, "", 0}};
+    if (json_get_fields(s, n, f, 4)) { send_error(ws_gen, "bad JSON"); return; }
+    char lang[16] = "";
+    if (f[3].type == JF_STRING) {
+        if (strlen(f[3].str) >= sizeof lang) { send_error(ws_gen, "unsupported language"); return; }
+        snprintf(lang, sizeof lang, "%s", f[3].str);
+    }
     const char *t = f[0].type == JF_STRING ? f[0].str : NULL;
     int is_start = t && !strcmp(t, "start"), is_file = t && !strcmp(t, "file");
     int mi = default_model;
@@ -547,6 +573,7 @@ static void on_text(const char *s, size_t n) {
                 seg = ns;
                 mode_live = 1;
                 j->model = mi;
+                memcpy(j->lang, lang, sizeof lang);
                 q_push(j);
             } else seg_free(ns);
         }
@@ -575,6 +602,7 @@ static void on_text(const char *s, size_t n) {
             pending_file = mi;
             const char *nm = f[2].type == JF_STRING ? f[2].str : "file", *sl = strrchr(nm, '/');
             snprintf(pending_name, sizeof pending_name, "%s", sl ? sl + 1 : nm);
+            memcpy(pending_lang, lang, sizeof lang);
         }
     } else if (t && !strcmp(t, "reset")) {
         pthread_mutex_lock(&mu);
@@ -601,6 +629,7 @@ static void on_binary(void) {
             j->audio = (float *)buf;
             j->n = (long long)(len / 4);
             snprintf(j->name, sizeof j->name, "%s", pending_name);
+            memcpy(j->lang, pending_lang, sizeof j->lang);
             if (j->audio) sanitize(j->audio, (size_t)j->n);
             q_push(j);
         } else free(buf);
@@ -871,6 +900,8 @@ static void usage(FILE *f) {
             "  --models-dir DIR    look for models here (repeatable; default: the first of $TSTT_MODELS,\n"
             "                      <binary dir>/../models, ~/.tstt/models, ./models that has *.tstt files)\n"
             "  --allow-origin URL  also accept WebSocket connections from this page origin (repeatable)\n"
+            "  --lang CODE         language of a Cohere Transcribe 2 model when the page sends none (default en;\n"
+            "                      auto = detect, or ar de el es fr it ja ko nl pl pt vi zh)\n"
             "  -t, --threads N     engine threads (default: 4, at most the number of cores - 1)\n"
             "  --interval-ms X     partial re-decode period (default 250)\n"
             "  --silence-ms X      silence that ends an utterance (default 700)\n"
@@ -894,6 +925,7 @@ int tstt_serve_main(int argc, char **argv, const char *argv0) {
     cfg.port = 8765;
     cfg.preload = 1;
     cfg.interval_ms = 250;
+    cfg.lang = "en";
     seg_default_params(&cfg.seg);
     const char *extra_origins[MAX_ORIGINS];
     int nextra = 0;
@@ -908,6 +940,7 @@ int tstt_serve_main(int argc, char **argv, const char *argv0) {
             if (*end || p < 0 || p > 65535) { fprintf(stderr, "tstt serve: bad port %s\n", v); return 2; }
             cfg.port = (int)p;
         } else if (!strcmp(a, "--model")) { NEED_ARG; cfg.model_path = v; }
+        else if (!strcmp(a, "--lang")) { NEED_ARG; if (strlen(v) >= 16) { fprintf(stderr, "tstt serve: bad --lang %s\n", v); return 2; } cfg.lang = v; }
         else if (!strcmp(a, "--models-dir")) { NEED_ARG; if (cfg.ndirs < 12) cfg.dirs[cfg.ndirs++] = v; }
         else if (!strcmp(a, "--allow-origin")) { NEED_ARG; if (nextra < MAX_ORIGINS) extra_origins[nextra++] = v; }
         else if (!strcmp(a, "-t") || !strcmp(a, "--threads")) {
@@ -1001,6 +1034,7 @@ int tstt_serve_main(int argc, char **argv, const char *argv0) {
 
     if (cfg.preload && web_model >= 0) {
         if (!get_model(web_model)) { fprintf(stderr, "tstt serve: could not load %s\n", models[web_model].path); return 1; }
+        if (set_lang(web_model, NULL)) { fprintf(stderr, "tstt serve: %s does not support --lang %s\n", models[web_model].name, cfg.lang); return 2; }
         logf_("loaded %s in %.0f ms (%s)", models[web_model].name, models[web_model].load_ms, models[web_model].info);
     }
     struct sigaction sact;
