@@ -196,10 +196,12 @@ cc -O2 -std=c99 -Isrc example.c build/libtstt.a -lm -pthread -o example && ./exa
 
 **https://tstt.spelabs.ai/** is a single page with two tabs. Tap the cube and talk.
 
-- **In browser:** the engine compiled to WebAssembly runs in the tab. Pick **Tiny** (14 MB, fastest) or **Accurate**
-  (the 110M model, 117 MB, best); it downloads on your first tap and is cached for later visits. With 4 threads
-  (the page makes itself cross-origin isolated through its service worker) Accurate runs ~90× real time in Chrome on
-  an M2 (~55× Firefox, ~100× Safari's engine), Tiny ~200×. Audio never leaves the tab.
+- **In browser:** the engine compiled to WebAssembly runs in the tab. Pick **Tiny** (14 MB, fastest), **Accurate**
+  (the 110M model, 117 MB) or, on a desktop, **Best** (Cohere Transcribe 2 Nano, 4-bit, 257 MB, 14 languages,
+  English by default); it downloads on your first tap and is cached for later visits. With 4 threads (the page makes
+  itself cross-origin isolated through its service worker) Accurate runs ~90× real time in Chrome on an M2 (~55×
+  Firefox, ~100× Safari's engine), Tiny ~200×, and Best ~30× in Chrome on an x86 desktop, at 6.95% WER on
+  Indian-accented English (Svarah) vs 11.04% for Accurate. Audio never leaves the tab.
 - **Local app:** the page talks to the native engine on your own computer over `ws://127.0.0.1:8765`. Install and
   start it with one line (see [Local app](#local-app)).
 
@@ -290,7 +292,8 @@ flowchart LR
 
 - **No framework.** A log-mel front end (80-bin NeMo and 128-bin Cohere), the Conformer / FastConformer encoders, and
   greedy CTC, TDT, or Transformer decoding, in plain C99. Cohere support is compiled in by default on native builds
-  (`-DTSTT_COHERE`) and omitted from WASM so the browser binary does not grow by a byte.
+  (`-DTSTT_COHERE`) and omitted from the default WASM library, so the browser binary does not grow by a byte; the web
+  app loads a separate Cohere build only for its Best model.
 - **int8 everywhere it matters.** Weights are int8 per output channel; activations are quantized on the fly, and
   even the attention products run in int8. The integer arithmetic is exact, so the speed-ups never change the result.
 - **Runtime CPU dispatch.** The kernels are compiled once per instruction set and the best table is chosen when the

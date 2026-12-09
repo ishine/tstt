@@ -17,8 +17,11 @@
 // returns ENOSYS.
 
 const ESUCCESS = 0, EBADF = 8, ENOSYS = 52;
-// Memory limits of the -mt builds (must equal wasm/build.sh: --initial-memory=33554432 --max-memory=1073741824)
+// Memory limits of the -mt builds (must equal wasm/build.sh: --initial-memory=33554432 --max-memory=1073741824), and
+// of the Cohere -mt builds (tstt-lib-cohere-*-mt.wasm: --max-memory=2147483648). create() picks one from the module's
+// exports (only the Cohere builds export tstt_set_language); opts.pages overrides it.
 export const MT_PAGES = { initial: 512, maximum: 16384 };
+export const MT_PAGES_COHERE = { initial: 512, maximum: 32768 };
 
 // Can this context run the -mt builds? Shared WebAssembly memory needs SharedArrayBuffer, which browsers expose only
 // on cross-origin isolated pages (COOP + COEP headers; on GitHub Pages the service worker adds them, see sw.js).
@@ -138,8 +141,9 @@ export class TsttWasm {
     self.nextTid = 1;
     self.newWorker = opts.newWorker || null;
     const extra = {};
+    self.cohere = WebAssembly.Module.exports(mod).some((e) => e.name === "tstt_set_language");
     if (self.shared) {
-      self.memory = new WebAssembly.Memory({ ...MT_PAGES, shared: true });
+      self.memory = new WebAssembly.Memory({ ...(opts.pages || (self.cohere ? MT_PAGES_COHERE : MT_PAGES)), shared: true });
       extra.env = { memory: self.memory };
       extra.wasi = { "thread-spawn": (arg) => self._spawn(arg) };
     }
@@ -237,6 +241,21 @@ export class TsttWasm {
     const r = this.reserve(src.length);
     this.write(r, 0, src);
     return this.loadReserved(r, flags);
+  }
+
+  // Cohere Transcribe 2 models: language ("en", "de", ..., or "auto" / "" for detection) and transcript mode
+  // ("verbatim" | "clean"). Applies to the loaded model (set it again after a load). Throws on an unsupported value,
+  // or if this build has no Cohere runtime (only tstt-lib-cohere-*.wasm exports these).
+  setLanguage(lang) { this._setStr("tstt_set_language", lang || "auto"); }
+  setMode(mode) { this._setStr("tstt_set_mode", mode); }
+  _setStr(fn, v) {
+    if (!this.x[fn]) throw new Error(`${fn}: not in this build (use tstt-lib-cohere-*.wasm)`);
+    if (!this.model) throw new Error("no model loaded");
+    const b = new TextEncoder().encode(String(v) + "\0"), p = this.x.malloc(b.length);
+    new Uint8Array(this._mem(), p, b.length).set(b);
+    const r = this.x[fn](this.model, p);
+    this.x.free(p);
+    if (r !== 0) throw new Error(`${fn}("${v}"): not supported by this model`);
   }
 
   _str(p, e) { return new TextDecoder().decode(unshared(this._mem(), p, e - p)); }

@@ -1,5 +1,6 @@
 # Deploys web/ to GitHub Pages (https://tstt.spelabs.ai/ and https://spelabs-ai.github.io/tstt/) along with the Tiny
-# model and the chunked Accurate model (<= 24 MiB chunks + SHA-256 manifest, converted from NVIDIA's CC-BY-4.0 checkpoints).
+# model, the chunked Accurate model (<= 24 MiB chunks + SHA-256 manifest, converted from NVIDIA's CC-BY-4.0 checkpoints)
+# and the chunked Best model (Cohere Transcribe 2 Nano, 4-bit, converted from Cohere's Apache-2.0 checkpoint).
 #
 # In repository Settings -> Pages, set Source to "GitHub Actions".
 # Skipped automatically on push while the repository is private (free orgs require a public repo for Pages);
@@ -12,6 +13,7 @@ on:
     paths:
       - "web/**"
       - "tools/convert.py"
+      - "tools/convert_cohere.py"
       - ".github/workflows/pages.yml"
   workflow_dispatch:
 
@@ -55,12 +57,20 @@ jobs:
           python tools/convert.py /tmp/models/accurate /tmp/accurate.q8.tstt --quant q8 --fold-ln --tdt
           python web/tools/split_model.py /tmp/accurate.q8.tstt _site/models
 
+          mkdir -p /tmp/models/cohere-nano
+          for f in config.json generation_config.json processor_config.json tokenizer.json model.safetensors; do
+            curl -fL https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano/resolve/main/$f -o /tmp/models/cohere-nano/$f
+          done
+          python tools/convert_cohere.py /tmp/models/cohere-nano /tmp/cohere_nano.q4.tstt --quant q4 --group 32 --rowsums
+          python web/tools/split_model.py /tmp/cohere_nano.q4.tstt _site/models
+
           cat > _site/models/MODELS-LICENSE.txt <<'EOF'
           tstt models: attribution and licence
           ====================================
 
           ctc_small.q8.tstt and accurate.q8.tstt.* are converted (int8-quantized) versions of NVIDIA's NeMo speech
-          recognition checkpoints. The models are NVIDIA's work; tstt only converts and runs them.
+          recognition checkpoints. cohere_nano.q4.tstt.* is a converted (4-bit) version of Cohere's Transcribe 2
+          Nano checkpoint. The models are NVIDIA's and Cohere's work; tstt only converts and runs them.
 
             ctc_small.q8.tstt   nvidia/stt_en_conformer_ctc_small
                                 https://huggingface.co/nvidia/stt_en_conformer_ctc_small
@@ -74,6 +84,14 @@ jobs:
           https://github.com/spelabs-ai/tstt (layer norms folded into the following linear layers, weights quantized
           to int8 per output channel; accurate.q8.tstt split into <= 24 MiB chunks with web/tools/split_model.py).
           NVIDIA does not endorse tstt.
+
+            cohere_nano.q4.tstt.*  CohereLabs/cohere-transcribe-2.0-nano
+                                   https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano
+          Published by Cohere under the Apache License 2.0, https://www.apache.org/licenses/LICENSE-2.0 .
+          Changes made: converted to the .tstt format with tools/convert_cohere.py (BatchNorm and scale folds, the
+          encoder bridge fused into the decoder cross-attention, weights quantized to 4-bit in groups of 32, the tied
+          embedding to int8), then split into <= 24 MiB chunks with web/tools/split_model.py. Cohere does not
+          endorse tstt.
           EOF
           ls -lh _site/ _site/models/
       - uses: actions/configure-pages@v5

@@ -13,9 +13,10 @@
    (demo/segmenter.py + build/libtstt via ctypes, what demo/server.py runs).
    Must hold: identical segment boundaries and end reasons. Texts: compared and reported like (1).
 
-  .venv/bin/python web/tests/test_parity.py [--model models/ctc_small.q8.tstt] [--files 24] [--flags 256]
+  .venv/bin/python web/tests/test_parity.py [--model models/ctc_small.q8.tstt] [--files 24] [--flags 256] [--lang en]
   (Accurate model: --model models/accurate.q8.tstt; --flags = load flags, e.g. 256 = TSTT_FLAG_FAST_LSTM, applied to
-  the WASM runs only, so native agreement then shows the flag's effect)
+  the WASM runs only, so native agreement then shows the flag's effect. A Cohere model (cohere in the file name, e.g.
+  models/cohere_nano.q4.tstt) runs on the Cohere library builds, tstt-lib-cohere-*.wasm, with --lang, default en)
 Needs: make, make shared, make wasm (web/wasm/*.wasm), node 22+, LibriSpeech under data/librispeech (see
 docs/BENCHMARKS.md). Exit status 0 = every "must hold" check passed.
 """
@@ -41,11 +42,12 @@ RUN = os.path.join(HERE, "wasm_lib_run.mjs")
 
 
 FLAGS = "0"
+LANG = ""
 
 
 def node(*args):
     r = subprocess.run(["node", "--no-warnings", RUN, *args], capture_output=True, text=True,
-                       env={**os.environ, "TSTT_FLAGS": FLAGS})
+                       env={**os.environ, "TSTT_FLAGS": FLAGS, "TSTT_LANG": LANG})
     if r.returncode:
         sys.exit(f"node failed: {r.stderr}")
     return r.stdout, r.stderr
@@ -77,40 +79,48 @@ def main():
     ap.add_argument("--files", type=int, default=120)
     ap.add_argument("--flags", default="0")
     ap.add_argument("--threads", type=int, default=4, help="threads for the -mt builds")
+    ap.add_argument("--lang", default="", help="Cohere models: language (default en)")
     a = ap.parse_args()
-    global FLAGS
+    global FLAGS, LANG
     FLAGS = a.flags
+    cohere = "cohere" in os.path.basename(a.model)
+    LANG = (a.lang or "en") if cohere else ""
+    lang_args = ["--lang", LANG] if LANG else []
+    pre = "cohere-" if cohere else ""
     fails = []
-    mt = f"relaxed-mt@{a.threads}"
+    mt = f"{pre}relaxed-mt@{a.threads}"
 
     picked = pick_files(a.files)
     files, refs = [p for p, _ in picked], [r for _, r in picked]
-    r = subprocess.run([os.path.join(ENGINE, "build", "tstt"), "-m", a.model, *files], capture_output=True, text=True)
+    r = subprocess.run([os.path.join(ENGINE, "build", "tstt"), "-m", a.model, *lang_args, *files], capture_output=True,
+                       text=True)
     native = r.stdout.splitlines()
     assert r.returncode == 0 and len(native) == len(files), r.stderr
     lib = {}
     if a.flags != "0":  # the WASM CLI has no flag option: compare against the one-thread SIMD128 library instead
-        wasm_cli = node("simd128", a.model, "files", *files)[0].splitlines()
+        wasm_cli = node(pre + "simd128", a.model, "files", *files)[0].splitlines()
     else:
         r = subprocess.run(["node", "--no-warnings", os.path.join(ENGINE, "wasm", "tstt.mjs"), "--simd128", "-m",
-                            a.model, *files], capture_output=True, text=True)
+                            a.model, *lang_args, *files], capture_output=True, text=True)
         wasm_cli = r.stdout.splitlines()
         assert r.returncode == 0 and len(wasm_cli) == len(files), r.stderr
-    for v in ("simd128", "relaxed", mt, f"simd128-mt@{a.threads}"):
+    for v in (pre + "simd128", pre + "relaxed", mt, f"{pre}simd128-mt@{a.threads}"):
         lib[v] = node(v, a.model, "files", *files)[0].splitlines()
         same = sum(x == y for x, y in zip(wasm_cli, lib[v]))
         print(f"files, web lib {v}: {same}/{len(files)} identical to the WASM CLI")
         if lib[v] != wasm_cli:
             fails.append(f"web lib {v} differs from the WASM CLI")
-    same = sum(x == y for x, y in zip(native, lib["simd128"]))
+    same = sum(x == y for x, y in zip(native, lib[pre + "simd128"]))
     wer = lambda hyp: jiwer.wer([norm(x) for x in refs], [norm(x) for x in hyp])
     print(f"files, web lib vs native build/tstt: {same}/{len(files)} byte-identical; "
-          f"WER native {wer(native):.4f}, web lib {wer(lib['simd128']):.4f}")
-    for x, y in zip(native, lib["simd128"]):
+          f"WER native {wer(native):.4f}, web lib {wer(lib[pre + 'simd128']):.4f}")
+    for x, y in zip(native, lib[pre + "simd128"]):
         if x != y:
             print(f"  native: {x}\n  wasm:   {y}")
 
     m = tstt.Model(a.model)
+    if LANG:
+        m.set_language(LANG)
     with tempfile.TemporaryDirectory() as tmp:
         cases = {"gaps": (6, False, {}), "continuous": (6, True, {}), "gaps, 5 s cap": (6, False, {"max_seg_s": 5.0})}
         for label, (n, cont, kw) in cases.items():
@@ -119,7 +129,7 @@ def main():
             f = os.path.join(tmp, "a.f32")
             audio.tofile(f)
             want = native_stream(m, audio, **kw)
-            for v in ("simd128", "relaxed", mt):
+            for v in (pre + "simd128", pre + "relaxed", mt):
                 got = json.loads(node(v, a.model, "stream", f, json.dumps(kw))[0])["segments"]
                 bounds = lambda ss: [(s["start"], s["end"], s["reason"]) for s in ss]
                 reasons = ",".join(s["reason"] for s in got)

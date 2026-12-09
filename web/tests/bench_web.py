@@ -1,7 +1,8 @@
 """Benchmark the in-browser engine across browsers, models, WASM variants and thread counts (Playwright).
 
-  .venv/bin/python web/tests/bench_web.py [--browsers chrome,firefox,webkit] [--models tiny,accurate]
-      [--variants relaxed,simd128] [--threads 1,4] [--live] [--throttle-mbit 100] [--json out.json]
+  .venv/bin/python web/tests/bench_web.py [--browsers chrome,firefox,webkit] [--models tiny,accurate,best]
+      [--variants relaxed,simd128] [--threads 1,4] [--live] [--live-config JSON] [--throttle-mbit 100]
+      [--no-native] [--json out.json]
 
 For every combination, in a fresh browser context (empty Cache Storage), through the page (web/serve.py, service
 worker on, so the page is cross-origin isolated when the browser honours the service worker's COOP/COEP):
@@ -19,6 +20,9 @@ worker on, so the page is cross-origin isolated when the browser honours the ser
                 this script, sampled every 200 ms): peak during the run and 3 s after it, above the same page before
                 the model was loaded
 Firefox and WebKit are Playwright's own builds (playwright install firefox webkit); Chrome is the installed one.
+--live-config: live decoding settings for the live run (engine-worker.js DEFAULTS, e.g. '{"interval_ms": 500}').
+--no-native: skip the comparison with the native engine (no build/libtstt, e.g. on Windows). RSS comes from `ps`, or
+from psutil where there is no `ps` (Windows).
 """
 import argparse
 import asyncio
@@ -44,12 +48,22 @@ import tstt  # noqa: E402
 from test_stream import build_audio, free_port, norm  # noqa: E402
 from test_parity import native_stream  # noqa: E402
 
-MODEL_FILES = {"tiny": "ctc_small.q8.tstt", "accurate": "accurate.q8.tstt"}
+MODEL_FILES = {"tiny": "ctc_small.q8.tstt", "accurate": "accurate.q8.tstt", "best": "cohere_nano.q4.tstt"}
 SR = 16000
 
 
 def tree_rss_kb(root):
     """RSS of the browser processes under `root` (the Playwright driver and the dev server are not counted)."""
+    if sys.platform == "win32":
+        import psutil
+        total = 0
+        for q in psutil.Process(root).children(recursive=True):
+            try:
+                if not q.name().lower().startswith(("node", "python")):
+                    total += q.memory_info().rss
+            except psutil.Error:
+                pass
+        return total // 1024
     out = subprocess.run(["ps", "-A", "-o", "pid=,ppid=,rss=,comm="], capture_output=True, text=True).stdout.split("\n")
     kids, rss = {}, {}
     for line in out:
@@ -100,6 +114,10 @@ FEED = """async ([b64, hook]) => { const b = Uint8Array.from(atob(b64), c => c.c
     return await tsttWeb[hook](new Float32Array(b.buffer)); }"""
 
 
+LIVE = """async ([b64, config]) => { const b = Uint8Array.from(atob(b64), c => c.charCodeAt(0));
+    return await tsttWeb.liveSamples(new Float32Array(b.buffer), { config }); }"""
+
+
 def live_stats(r):
     pushes, chunk = r["pushes"], r["chunk"]
     pushed_at = lambda sample: pushes[min(len(pushes) - 1, max(0, (sample + chunk - 1) // chunk - 1))]
@@ -147,7 +165,8 @@ async def run_combo(p, bname, base, model, variant, threads, files, live, native
         out["files_speed_x"] = round(r1["final_speed"], 1)
         hyp = [f["text"] for f in r1["finals"]]
         out["wer"] = round(jiwer.wer(norm(" ".join(refs)), norm(" ".join(hyp))), 4)
-        out["identical_to_native"] = f"{sum(a == b for a, b in zip(hyp, native_texts))}/{len(native_texts)}"
+        if native_texts is not None:
+            out["identical_to_native"] = f"{sum(a == b for a, b in zip(hyp, native_texts))}/{len(native_texts)}"
         await page.reload()
         await asyncio.sleep(1)
         await page.wait_for_function("!!(window.tsttWeb && tsttWeb.transcribeSamples)")
@@ -157,7 +176,7 @@ async def run_combo(p, bname, base, model, variant, threads, files, live, native
         out["files_speed_x_2nd"] = round(r2["final_speed"], 1)
         out["same_finals_2nd"] = [f["text"] for f in r2["finals"]] == hyp
         if live:
-            rl = await ev(page, FEED, [live["b64"], "liveSamples"])
+            rl = await ev(page, LIVE, [live["b64"], live["config"]])
             out.update(live_stats(rl))
             out["live_heap_mb"] = round((rl["memory"].get("heap") or 0) / 1e6, 1)
             lw = jiwer.wer(norm(" ".join(live["refs"])), norm(" ".join(e["text"] for e in rl["events"] if e["kind"] == "final")))
@@ -183,9 +202,10 @@ async def main(a):
     refs = [u["ref"] for u in utts]
     laudio, lutts = build_audio(6, 1.5, 3, False)
     laudio = np.clip(laudio, -1, 1).astype(np.float32)
-    live = {"b64": base64.b64encode(laudio.tobytes()).decode(), "refs": [u["ref"] for u in lutts]} if a.live else None
-    natives = {}
-    for m in a.models.split(","):
+    live = {"b64": base64.b64encode(laudio.tobytes()).decode(), "refs": [u["ref"] for u in lutts],
+            "config": json.loads(a.live_config) if a.live_config else None} if a.live else None
+    natives = {m: None for m in a.models.split(",")}
+    for m in [] if a.no_native else a.models.split(","):
         mm = tstt.Model(os.path.join(ENGINE, "models", MODEL_FILES[m]))
         natives[m] = [s["text"] for s in native_stream(mm, audio)]
         mm.close()
@@ -224,6 +244,8 @@ if __name__ == "__main__":
     ap.add_argument("--variants", default="relaxed,simd128")
     ap.add_argument("--threads", default="1,4")
     ap.add_argument("--live", action="store_true", help="also measure live latency (default variant per browser)")
+    ap.add_argument("--live-config", default="")
+    ap.add_argument("--no-native", action="store_true")
     ap.add_argument("--throttle-mbit", type=float, default=0)
     ap.add_argument("--json")
     args = ap.parse_args()

@@ -10,11 +10,12 @@
 #   make shared      build/libtstt.dylib (macOS) or build/libtstt.so (elsewhere), same code as libtstt.a, for FFI
 #                    users such as demo/ (Python ctypes). Not part of `all`.
 #   make wasm        wasm/tstt-simd128.wasm + wasm/tstt-relaxed.wasm (WASI; run with node wasm/tstt.mjs), and the
-#                    browser library builds web/wasm/tstt-lib-{simd128,relaxed}.wasm (the web app, docs/WEB.md)
+#                    browser library builds web/wasm/tstt-lib-{simd128,relaxed}[-mt].wasm (the web app, docs/WEB.md)
+#                    plus their Cohere variants web/wasm/tstt-lib-cohere-*.wasm (loaded only for the Best model)
 #   make test-wasm   the kernel unit tests of both WASM builds, in Node
 #   make test-web    web app: WASM library (one thread and threaded) vs WASM CLI vs native, segmenter port (Node; also
-#                    the Accurate model if models/accurate.q8.tstt exists), then headless Chrome
-#                    (Playwright; use PYTHON=.venv/bin/python)
+#                    the Accurate model if models/accurate.q8.tstt exists, and the Best model on the Cohere builds if
+#                    models/cohere_nano.q4.tstt exists), then headless Chrome (Playwright; use PYTHON=.venv/bin/python)
 #   make build/bench_gemm   GEMM GMAC/s by number of rows M (build/bench_gemm [-t N] [-b] [-n])
 #
 # Kernel dispatch: src/kernels.c is compiled once per instruction set and src/dispatch.c picks a table at load from
@@ -197,7 +198,9 @@ test-web: wasm build/tstt shared
 	node demo/tests/test_resampler.mjs
 	$(PYTHON) web/tests/test_parity.py
 	if [ -e models/accurate.q8.tstt ]; then $(PYTHON) web/tests/test_parity.py --model models/accurate.q8.tstt --files 40; fi
+	if [ -e models/cohere_nano.q4.tstt ]; then $(PYTHON) web/tests/test_parity.py --model models/cohere_nano.q4.tstt --files 6; fi
 	$(PYTHON) web/tests/test_web.py
+	$(PYTHON) web/tests/test_web_best.py
 
 build:
 	mkdir -p build

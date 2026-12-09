@@ -3,7 +3,8 @@
 //   node web/tests/wasm_lib_run.mjs VARIANT MODEL stream AUDIO.f32 [OPTS] -> JSON: segments of the stream, as the
 //        browser worker cuts and decodes them (segmenter.js feeding 50 ms chunks, then flush)
 // VARIANT: simd128 | relaxed | simd128-mt@N | relaxed-mt@N (threaded build, N threads, Node worker_threads running
-// web/tstt-thread.js). Environment: TSTT_FLAGS=load flags (e.g. 256 = TSTT_FLAG_FAST_LSTM).
+// web/tstt-thread.js); cohere-simd128, cohere-relaxed-mt@N, ...: the Cohere builds (tstt-lib-cohere-*.wasm).
+// Environment: TSTT_FLAGS=load flags (e.g. 256 = TSTT_FLAG_FAST_LSTM), TSTT_LANG=language for Cohere models (e.g. en).
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { Worker } from "node:worker_threads";
@@ -25,6 +26,7 @@ const wasm = readFileSync(fileURLToPath(new URL(`../wasm/tstt-lib-${variant}.was
 const eng = await TsttWasm.create(wasm, { log: (s) => process.stderr.write(s + "\n"), threads, newWorker });
 const tl = performance.now();
 await eng.loadAsync(readFileSync(model), Number(process.env.TSTT_FLAGS || 0));
+if (process.env.TSTT_LANG) eng.setLanguage(process.env.TSTT_LANG);
 process.stderr.write(`[wasm-lib ${variantArg}] load ${(performance.now() - tl).toFixed(0)} ms, threads ${eng.threads()}\n`);
 
 function readWav(path) { // 16 kHz mono PCM16 (LibriSpeech), converted like src/wav.c

@@ -7,6 +7,11 @@
 # and, for cross-origin isolated pages, threaded library builds (wasm32-wasip1-threads: shared memory, wasi-threads,
 # the engine's pthread pool; driven by web/tstt-wasm.js + web/tstt-thread.js):
 #   web/wasm/tstt-lib-simd128-mt.wasm, web/wasm/tstt-lib-relaxed-mt.wasm
+# plus the same four library builds with the Cohere Transcribe 2 runtime (-DTSTT_COHERE, tstt_set_language /
+# tstt_set_mode exported, threaded builds with a 2 GiB maximum memory). The page loads them only for the Cohere model,
+# so the default download does not grow:
+#   web/wasm/tstt-lib-cohere-{simd128,relaxed}.wasm, web/wasm/tstt-lib-cohere-{simd128,relaxed}-mt.wasm
+# The CLI builds (wasm/tstt-*.wasm, not shipped to the browser) include Cohere too.
 # plus the C kernel unit tests (tests/test_kernels.c) and the GEMM benchmark (tests/bench_gemm.c) for each variant.
 # Run with Node (node:wasi):  node wasm/tstt.mjs [--relaxed|--simd128|--auto] -m models/ctc_small.q8.tstt file.wav ...
 # The JS side picks a variant with WebAssembly.validate (--auto, the default): one .wasm cannot fall back at run time,
@@ -35,22 +40,31 @@ mkdir -p $O web/wasm
 EXPORTS="malloc free tstt_load_from_memory_ex tstt_free tstt_transcribe tstt_info tstt_session_bytes tstt_set_threads tstt_get_threads"
 LX="-mexec-model=reactor -Wl,--strip-all"
 for e in $EXPORTS; do LX="$LX -Wl,--export=$e"; done
+LXC="$LX -Wl,--export=tstt_set_language -Wl,--export=tstt_set_mode"
+C=-DTSTT_COHERE
 for v in simd128 relaxed; do
     case $v in simd128) S="-msimd128";; relaxed) S="-msimd128 -mrelaxed-simd";; esac
     $CC $F $S -c src/kernels.c -o $O/kernels_$v.o
     $CC $F -DTSTT_SCALAR -DTSTT_KNAME=tstt_kernels_scalar -c src/kernels.c -o $O/kernels_scalar.o
-    $CC $F $S $L cli/main.c $SRC $O/kernels_$v.o -lm -o wasm/tstt-$v.wasm
+    $CC $F $S $C $L cli/main.c $SRC $O/kernels_$v.o -lm -o wasm/tstt-$v.wasm
     $CC $F $S $L $LX $SRC $O/kernels_$v.o -lm -o web/wasm/tstt-lib-$v.wasm
+    $CC $F $S $C $L $LXC $SRC $O/kernels_$v.o -lm -o web/wasm/tstt-lib-cohere-$v.wasm
     $CC $F $S $L tests/test_kernels.c src/dispatch.c src/threads.c $O/kernels_$v.o $O/kernels_scalar.o -lm -o $O/test_kernels-$v.wasm
     $CC $F $S $L -DTSTT_BENCH_THREADS tests/bench_gemm.c src/dispatch.c src/threads.c $O/kernels_$v.o -lm -o $O/bench_gemm-$v.wasm
 done
 # Threaded library: imported shared memory (the JS side creates it: 32 MiB initial, 1 GiB maximum, web/tstt-wasm.js
 # MT_PAGES; a shared memory needs a maximum, and every thread instance uses the same one), wasi-threads thread-spawn.
+# The Cohere builds declare a 2 GiB maximum (MT_PAGES_COHERE): the 4-bit model is 257 MB and its weights are unpacked
+# to int8 at load (about 720 MB of WASM memory in total). The default builds keep 1 GiB, because a shared memory
+# reserves its maximum up front and mobile Safari refuses large reservations.
 FT=$(echo "$F" | sed 's/wasm32-wasip1/wasm32-wasip1-threads/; s/ -DTSTT_NO_THREADS//')
-LT="-fuse-ld=$LD -Wl,--gc-sections -Wl,-z,stack-size=1048576 -Wl,--initial-memory=33554432 -Wl,--max-memory=1073741824 -Wl,--import-memory -Wl,--export-memory -Wl,--shared-memory $RT_MT"
+LT0="-fuse-ld=$LD -Wl,--gc-sections -Wl,-z,stack-size=1048576 -Wl,--initial-memory=33554432 -Wl,--import-memory -Wl,--export-memory -Wl,--shared-memory $RT_MT"
+LT="$LT0 -Wl,--max-memory=1073741824"
+LTC="$LT0 -Wl,--max-memory=2147483648"
 for v in simd128 relaxed; do
     case $v in simd128) S="-msimd128";; relaxed) S="-msimd128 -mrelaxed-simd";; esac
     $CC $FT -pthread $S -c src/kernels.c -o $O/kernels_$v-mt.o
     $CC $FT -pthread $S $LT $LX -Wl,--export=wasi_thread_start $SRC $O/kernels_$v-mt.o -lm -o web/wasm/tstt-lib-$v-mt.wasm
+    $CC $FT -pthread $S $C $LTC $LXC -Wl,--export=wasi_thread_start $SRC $O/kernels_$v-mt.o -lm -o web/wasm/tstt-lib-cohere-$v-mt.wasm
 done
 ls -la wasm/*.wasm web/wasm/*.wasm

@@ -32,6 +32,8 @@ def lib():
         L.tstt_transcribe.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_float), ctypes.c_int,
                                       ctypes.c_char_p, ctypes.c_size_t]
         L.tstt_transcribe.restype = ctypes.c_int
+        L.tstt_set_language.argtypes = [ctypes.c_void_p, ctypes.c_char_p]
+        L.tstt_set_language.restype = ctypes.c_int
         _lib = L
     return _lib
 
@@ -61,6 +63,11 @@ class Model:
         if n < 0:
             raise RuntimeError("tstt_transcribe failed (NaN/Inf input or out of memory)")
         return self._out.value.decode("utf-8", "replace")
+
+    def set_language(self, lang):
+        """Cohere Transcribe 2 models: "en", "de", ... or "auto" (detect). Other models ignore it."""
+        if lib().tstt_set_language(self._h, (lang or "auto").encode()) != 0:
+            raise ValueError(f"unsupported language {lang!r}")
 
     def close(self):
         if self._h:
