@@ -1,5 +1,6 @@
 # Release assets for the local app installer (web/install.sh): binaries for macOS (arm64, x86_64) and Linux (x86_64,
-# arm64; static, musl), the two models converted from NVIDIA's checkpoints, MODELS-LICENSE.txt, install.sh and
+# arm64; static, musl), the two models converted from NVIDIA's checkpoints, the multilingual model converted from
+# Cohere's Transcribe 2 Nano checkpoint (install.sh --multilingual), MODELS-LICENSE.txt, install.sh and
 # SHA256SUMS, uploaded to the GitHub release. install.sh downloads them from
 # https://github.com/spelabs-ai/tstt/releases/latest/download/<asset>.
 #
@@ -90,6 +91,11 @@ jobs:
             -o models/accurate.nemo
           tar -xf models/accurate.nemo -C models/accurate
           python tools/convert.py models/accurate models/accurate.q8.tstt --quant q8 --fold-ln --tdt
+          mkdir -p models/cohere-nano
+          for f in config.json generation_config.json processor_config.json tokenizer.json model.safetensors; do
+            curl -fL https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano/resolve/main/$f -o models/cohere-nano/$f
+          done
+          python tools/convert_cohere.py models/cohere-nano models/cohere_nano.q8.tstt --quant q8 --rowsums
           ls -la models/*.tstt
       - name: Check the models load and transcribe
         run: |
@@ -97,6 +103,7 @@ jobs:
           python3 tests/wav_cases.py /tmp/wav >/dev/null
           build/tstt -m models/tiny.q8.tstt /tmp/wav/float32_1s.wav
           build/tstt -m models/accurate.q8.tstt /tmp/wav/float32_1s.wav
+          build/tstt -m models/cohere_nano.q8.tstt --lang en /tmp/wav/float32_1s.wav
       - uses: actions/upload-artifact@v4
         with:
           name: models

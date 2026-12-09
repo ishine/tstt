@@ -22,7 +22,7 @@
 #include "../src/tstt.h"
 
 #ifndef TSTT_VERSION
-#define TSTT_VERSION "0.2.0-dev"
+#define TSTT_VERSION "0.3.0-dev"
 #endif
 #if defined(__wasi__) || defined(TSTT_NO_SERVE)
 static int tstt_serve_main(int argc, char **argv, const char *argv0) {

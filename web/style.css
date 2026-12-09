@@ -66,7 +66,8 @@ body.local #models { display: none; }
 #lang:hover { color: var(--fg); border-color: rgba(255, 255, 255, 0.16); }
 #lang:focus-visible { outline: 2px solid var(--acc2); outline-offset: 2px; }
 #lang option { color: #0a0b0e; }
-#lang[hidden], body.local #lang { display: none; }
+#lang[hidden] { display: none; }
+body.local #lang { top: 10px; } /* no model buttons in the Local app tab */
 
 main { display: grid; grid-template-rows: 1fr auto auto; min-height: 0; padding: 0 16px; }
 #stage { position: relative; min-height: 220px; }

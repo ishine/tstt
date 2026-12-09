@@ -1,7 +1,7 @@
 """Minimal client for `tstt serve` / demo/server.py (Python standard library only): streams a 16 kHz WAV over the
 WebSocket protocol in 50 ms chunks, like the web page, and prints a JSON summary.
 
-  python3 tests/ws_client.py --port 8765 file.wav [--pace 1] [--model NAME] [--origin URL] [--file]
+  python3 tests/ws_client.py --port 8765 file.wav [--pace 1] [--model NAME] [--lang CODE] [--origin URL] [--file]
 
 --pace 1 sends in real time (0 = as fast as possible). --file uses the "file" message instead of live streaming.
 Summary: the finals' text, number of partials, partial audio->text lag (time from sending the last sample a partial
@@ -49,6 +49,7 @@ def main():
     ap.add_argument("--pace", type=float, default=1.0)
     ap.add_argument("--model")
     ap.add_argument("--origin")
+    ap.add_argument("--lang", help="language of a Cohere model (sent with start / file)")
     ap.add_argument("--file", action="store_true")
     a = ap.parse_args()
     audio = read_wav(a.wav)
@@ -64,7 +65,7 @@ def main():
     model = a.model or hello["web_default"]
     if a.file:
         t0 = time.perf_counter()
-        ws.json(type="file", name=os.path.basename(a.wav), model=model)
+        ws.json(type="file", name=os.path.basename(a.wav), model=model, **({"lang": a.lang} if a.lang else {}))
         ws.send(2, audio)
         msgs = ws.recv_json(until={"file_done", "error"}, limit=100000)
         finals = [m for m in msgs if m["type"] == "final"]
@@ -72,7 +73,7 @@ def main():
                "wall_ms": round((time.perf_counter() - t0) * 1000, 1)}
         print(json.dumps(out, indent=1))
         sys.exit(1 if msgs[-1]["type"] == "error" else 0)
-    ws.json(type="start", model=model)
+    ws.json(type="start", model=model, **({"lang": a.lang} if a.lang else {}))
     ready = ws.recv_json(until={"ready", "error"})[-1]
     if ready["type"] != "ready":
         print(json.dumps({"error": ready}))

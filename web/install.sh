@@ -3,9 +3,13 @@
 #
 #   curl -fsSL https://tstt.spelabs.ai/install.sh | sh
 #   curl -fsSL https://tstt.spelabs.ai/install.sh | sh -s -- --accurate     # also the Accurate model
+#   curl -fsSL https://tstt.spelabs.ai/install.sh | sh -s -- --multilingual # also Cohere Transcribe 2 Nano
 #
 # Options (after `sh -s --`):
 #   --accurate         also install the Accurate model (117 MB; the local app then uses it)
+#   --multilingual     also install Cohere Transcribe 2 Nano (446 MB; best accuracy, 14 languages; the local app
+#                      then uses it, in English unless you start it with `tstt serve --lang CODE` or pick a language
+#                      in the web app)
 #   --tiny             only the Tiny model (14 MB), don't ask
 #   --no-start         install only; don't start the local app
 #   --port N           start it on port N instead of 8765 (open the web app with ?port=N)
@@ -16,7 +20,8 @@
 #                       local mirror for testing: TSTT_DOWNLOAD_BASE=http://127.0.0.1:9000
 #   TSTT_VERSION        a release tag (e.g. v0.1.0) instead of the latest release
 #   TSTT_HOME           same as --dir
-#   TSTT_MODELS         tiny | accurate (= tiny + accurate)   TSTT_NO_START=1   same as the flags
+#   TSTT_MODELS         tiny | accurate (= tiny + accurate) | multilingual (= tiny + Cohere)   TSTT_NO_START=1   same
+#                       as the flags
 #
 # What it does: detects your OS and CPU, downloads the `tstt` binary and the model(s) plus SHA256SUMS, checks every
 # file's SHA-256, puts the binary in ~/.tstt/bin and the models in ~/.tstt/models, and runs `tstt serve`
@@ -34,13 +39,14 @@ origins=
 while [ $# -gt 0 ]; do
     case "$1" in
     --accurate) want=accurate ;;
+    --multilingual) want=multilingual ;;
     --tiny) want=tiny ;;
     --no-start) start= ;;
     --port) [ $# -ge 2 ] || { echo "--port needs a value" >&2; exit 2; }; port=$2; shift ;;
     --allow-origin) [ $# -ge 2 ] || { echo "--allow-origin needs a value" >&2; exit 2; }; origins="$origins
 $2"; shift ;;
     --dir) [ $# -ge 2 ] || { echo "--dir needs a value" >&2; exit 2; }; home=$2; shift ;;
-    -h|--help) sed -n '2,23p' "$0" 2>/dev/null || echo "see https://github.com/$repo#local-app"; exit 0 ;;
+    -h|--help) sed -n '2,28p' "$0" 2>/dev/null || echo "see https://github.com/$repo#local-app"; exit 0 ;;
     *) echo "tstt install: unknown option $1" >&2; exit 2 ;;
     esac
     shift
@@ -110,15 +116,17 @@ stage() {
 }
 
 if [ -z "$want" ]; then
-    if [ -f "$home/models/accurate.q8.tstt" ]; then want=accurate
+    if [ -f "$home/models/cohere_nano.q8.tstt" ]; then want=multilingual
+    elif [ -f "$home/models/accurate.q8.tstt" ]; then want=accurate
     elif ask "Also download the Accurate model (117 MB, fewer errors; the Tiny one is 14 MB)? [y/N]"; then want=accurate
     else want=tiny; fi
 fi
-case "$want" in tiny|accurate) ;; *) die "TSTT_MODELS must be tiny or accurate" ;; esac
+case "$want" in tiny|accurate|multilingual) ;; *) die "TSTT_MODELS must be tiny, accurate or multilingual" ;; esac
 
 stage "$bin_asset" "$home/bin/tstt"
 stage tiny.q8.tstt "$home/models/tiny.q8.tstt"
 if [ "$want" = accurate ]; then stage accurate.q8.tstt "$home/models/accurate.q8.tstt"; fi
+if [ "$want" = multilingual ]; then stage cohere_nano.q8.tstt "$home/models/cohere_nano.q8.tstt"; fi
 stage MODELS-LICENSE.txt "$home/models/MODELS-LICENSE.txt"
 [ -f "$tmp/$bin_asset" ] && chmod 755 "$tmp/$bin_asset"
 mkdir -p "$home/bin" "$home/models"
@@ -132,7 +140,7 @@ if [ "$os" = macos ]; then xattr -d com.apple.quarantine "$home/bin/tstt" 2>/dev
 
 say ""
 say "Installed $("$home/bin/tstt" --version) in $home"
-say "  models: $(cd "$home/models" && ls *.tstt | tr '\n' ' ')(NVIDIA, CC-BY-4.0: $home/models/MODELS-LICENSE.txt)"
+say "  models: $(cd "$home/models" && ls *.tstt | tr '\n' ' ')(licences: $home/models/MODELS-LICENSE.txt)"
 say "  start it any time with:  $home/bin/tstt serve"
 case ":$PATH:" in *":$home/bin:"*) ;; *) say "  (or add it to your PATH:  export PATH=\"$home/bin:\$PATH\")" ;; esac
 say "  uninstall:               rm -rf $home"

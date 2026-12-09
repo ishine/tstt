@@ -98,6 +98,7 @@ URL parameters, for testing: `?mode=browser|local`, `?port=N`, `?variant=simd128
 ```sh
 curl -fsSL https://tstt.spelabs.ai/install.sh | sh                   # Tiny model (14 MB)
 curl -fsSL https://tstt.spelabs.ai/install.sh | sh -s -- --accurate  # + Accurate (117 MB)
+curl -fsSL https://tstt.spelabs.ai/install.sh | sh -s -- --multilingual  # + Cohere Transcribe 2 Nano (446 MB)
 ```
 
 `web/install.sh` (served by GitHub Pages next to the page) detects the OS and CPU (`uname`; an x86_64 shell under
@@ -105,7 +106,8 @@ Rosetta gets the arm64 binary), downloads `SHA256SUMS`, the binary `tstt-<os>-<a
 `MODELS-LICENSE.txt` from `https://github.com/spelabs-ai/tstt/releases/latest/download/`, checks every SHA-256 before
 installing anything, puts the binary in `~/.tstt/bin` and the models in `~/.tstt/models`, and runs `tstt serve`.
 Run interactively, it asks whether to add the Accurate model; through a pipe with no terminal it installs Tiny only.
-Re-running it updates the binary and skips models that are already there. Flags: `--accurate`, `--tiny`,
+Re-running it updates the binary and skips models that are already there. Flags: `--accurate`, `--multilingual`
+(Cohere Transcribe 2 Nano, int8, `cohere_nano.q8.tstt`), `--tiny`,
 `--no-start`, `--port N`, `--allow-origin URL` (repeatable, forwarded to `tstt serve`), `--dir DIR`. Environment: `TSTT_DOWNLOAD_BASE` (another mirror, e.g. a local
 `python3 -m http.server` for testing), `TSTT_VERSION` (a release tag instead of the latest), `TSTT_HOME`. The page's
 "Local app" card shows the one-liner with a Copy button, `~/.tstt/bin/tstt serve` for next time, and
@@ -121,7 +123,10 @@ makes every engine call in order. As in `server.py`, partials are never queued: 
 every 250 ms, after the previous decode finished, only when no final is waiting, and a final supersedes a partial
 decoded meanwhile. Models: `--model FILE`, or every `*.tstt` in the first of `$TSTT_MODELS`, `<binary dir>/../models`
 (so `~/.tstt/bin/tstt` finds `~/.tstt/models` and `build/tstt` a clone's `models/`), `~/.tstt/models`, `./models`;
-the web app is told (`web_default` in `hello`) to use the Accurate int8 model if present, else Tiny. The default model
+the web app is told (`web_default` in `hello`) to use a Cohere Transcribe 2 model if present (int8 before 4-bit),
+else the Accurate int8 model, else Tiny. For a Cohere model the page sends its language menu's choice as `lang` with
+`start` (and `file`); without one the server uses `--lang` (default `en`; `auto` detects). An unknown code gets
+`error` "unsupported language". `hello` and `ready` carry the language in use (`lang`). The default model
 is loaded at start (mmap, a few ms). Threads: 4 (at most the number of cores − 1); see the numbers below. `GET /` is a
 short page pointing to the web app; `GET /health` a JSON status line.
 

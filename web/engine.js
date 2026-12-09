@@ -183,7 +183,9 @@ export class LocalEngine extends Emitter {
     this.label = "";
     this.retry = null;
     this.wanted = false; // keep (re)connecting while the Local app tab is shown
+    this.lang = "en";    // language sent with "start" when the app runs a Cohere model (tstt serve --lang otherwise)
   }
+  isCohere() { return /cohere/i.test(this.model || ""); }
 
   // Connect and keep trying every 2 s until stopped with disconnect().
   connect() {
@@ -236,7 +238,11 @@ export class LocalEngine extends Emitter {
     if (this.state === "connected") return Promise.resolve(this.hello);
     return Promise.reject(new Error("The local app is not running."));
   }
-  start() { this.ws.send(JSON.stringify({ type: "start", model: this.model })); }
+  start() {
+    const m = { type: "start", model: this.model };
+    if (this.isCohere()) m.lang = this.lang;
+    this.ws.send(JSON.stringify(m));
+  }
   pushAudio(x) { if (this.ws && this.ws.readyState === WebSocket.OPEN) this.ws.send(x.buffer); }
   stop() {
     return new Promise((resolve) => {
@@ -252,7 +258,7 @@ export function modelLabel(name) {
   if (!name) return "";
   if (/accurate|parakeet|pk110/i.test(name)) return "Accurate model";
   if (/tiny|ctc_small/i.test(name)) return "Tiny model";
-  if (/cohere/i.test(name)) return "Cohere Transcribe 2 Nano";
+  if (/cohere/i.test(name)) return "Best model";
   return name.replace(/\.tstt$/, "");
 }
 

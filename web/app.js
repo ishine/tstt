@@ -90,10 +90,10 @@ function status() {
   } else {
     parts.push(`local app · 127.0.0.1:${port}`, "audio stays on this computer");
     if (spd) parts.push(`<span class="spd">${spd}</span>`);
-    if (engines.local.label) parts.push(engines.local.label);
+    if (engines.local.label) parts.push(engines.local.label + (engines.local.isCohere() ? `, ${COHERE_LANGS[engines.local.lang] || engines.local.lang}` : ""));
   }
   ui.status.innerHTML = parts.map((p, i) => (i === 0 ? `<b>${p}</b>` : p)).join(" · ");
-  updateBenchMeta();
+  syncLang();
 }
 
 function setState(s) {
@@ -307,8 +307,7 @@ async function setModel(id, user = false) {
   for (const x of ui.models) x.setAttribute("aria-checked", String(x.dataset.model === b.modelId));
   if (user) { try { localStorage.setItem("tstt-model", b.modelId); } catch (_) {} }
   st.audioSec = st.decodeSec = 0;
-  ui.lang.hidden = b.spec.wasm !== "cohere";
-  if (!ui.lang.hidden) ui.lang.value = b.language();
+  syncLang();
   cachedModel = b.isLoaded() || await b.isCached();
   if (user && b.spec.desktop && phone)
     hint(`${b.spec.label} is for desktop browsers: a ${mb(b.spec.bytes)} download and about 700 MB of memory. On a phone it may not load; Tiny or Accurate work everywhere.`);
@@ -330,14 +329,28 @@ for (const x of ui.models) {
 for (const [code, name] of Object.entries(COHERE_LANGS)) ui.lang.add(new Option(name, code));
 try {
   const saved = localStorage.getItem("tstt-lang");
-  if (saved && saved in COHERE_LANGS) for (const id in engines.browser.models) if (engines.browser.models[id].wasm === "cohere") engines.browser.setLanguage(saved, id);
+  if (saved && saved in COHERE_LANGS) {
+    for (const id in engines.browser.models) if (engines.browser.models[id].wasm === "cohere") engines.browser.setLanguage(saved, id);
+    engines.local.lang = saved;
+  }
 } catch (_) {}
 ui.lang.onchange = () => {
-  engines.browser.setLanguage(ui.lang.value);
+  if (st.mode === "local") engines.local.lang = ui.lang.value; // sent with the next "start"
+  else engines.browser.setLanguage(ui.lang.value);
   try { localStorage.setItem("tstt-lang", ui.lang.value); } catch (_) {}
   status();
 };
 ui.cancel.onclick = () => engines.browser.cancel();
+
+// The language menu: for the Best model in the browser, or for the local app when it runs a Cohere model
+// (install.sh --multilingual).
+function syncLang() {
+  const local = st.mode === "local";
+  ui.lang.hidden = local ? !(engines.local.state === "connected" && engines.local.isCohere())
+    : engines.browser.spec.wasm !== "cohere";
+  if (!ui.lang.hidden) ui.lang.value = local ? engines.local.lang : engines.browser.language();
+  updateBenchMeta();
+}
 
 function teardownMic() { if (mic) { mic.close(); mic = null; } }
 
@@ -429,19 +442,22 @@ function syncBenchLayout() {
 // Which model family is in use: the benchmark panel shows the comparison measured on that model, and the line under
 // the transcript names the model that is actually running.
 function modelInUse() {
+  const LOCAL_NAMES = { "tiny.q8.tstt": "NVIDIA Conformer-CTC Small · 13M · int8",
+    "accurate.q8.tstt": "NVIDIA Parakeet TDT-CTC · 110M · int8", "cohere_nano.q8.tstt": "Cohere Transcribe 2 Nano · 456M · int8" };
   if (st.mode === "browser") {
     const sp = engines.browser.spec;
     return { family: sp.wasm === "cohere" ? "cohere" : "parakeet", full: sp.full || sp.label };
   }
   const name = (engines.local.hello && (engines.local.hello.web_default || engines.local.hello.default)) || "";
   const fam = /cohere/i.test(name) ? "cohere" : "parakeet";
-  return { family: fam, full: name ? name.replace(/\.tstt$/, "") : "" };
+  return { family: fam, full: LOCAL_NAMES[name] || (name ? name.replace(/\.tstt$/, "") : "") };
 }
 function updateBenchMeta() {
   const m = modelInUse();
   if (ui.modelLine) {
-    const lang = st.mode === "browser" && engines.browser.spec.wasm === "cohere"
-      ? ` · ${COHERE_LANGS[engines.browser.language()] || engines.browser.language()}` : "";
+    const code = st.mode === "browser" ? (engines.browser.spec.wasm === "cohere" ? engines.browser.language() : "")
+      : (engines.local.isCohere() ? engines.local.lang : "");
+    const lang = code ? ` · ${COHERE_LANGS[code] || code}` : "";
     ui.modelLine.innerHTML = m.full ? `Model: <b>${m.full}</b>${lang}` : "";
   }
   for (const el of document.querySelectorAll("#bench [data-for]")) el.hidden = el.dataset.for !== m.family;

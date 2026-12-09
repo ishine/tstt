@@ -219,7 +219,12 @@ compiler, Python or sudo needed; on macOS or Linux:
 ```sh
 curl -fsSL https://tstt.spelabs.ai/install.sh | sh                   # Tiny model (14 MB)
 curl -fsSL https://tstt.spelabs.ai/install.sh | sh -s -- --accurate  # also the Accurate model (117 MB)
+curl -fsSL https://tstt.spelabs.ai/install.sh | sh -s -- --multilingual  # also Cohere Transcribe 2 Nano (446 MB)
 ```
+
+With `--multilingual` the local app uses Cohere Transcribe 2 Nano: 14 languages and far fewer errors on accented
+speech (Indian English, Svarah: 6.85% vs 11.04% for Accurate). It transcribes English unless you pick another language in the web app (the menu
+appears in the Local app tab) or start it with `tstt serve --lang CODE` (`auto` detects the language).
 
 The script picks the binary for your OS and CPU (about 0.3–0.4 MB, static on Linux), downloads it and the model(s)
 from this repository's GitHub release, checks every file's SHA-256, installs into `~/.tstt`, and starts
@@ -228,7 +233,7 @@ from this repository's GitHub release, checks every file's SHA-256, installs int
 
 From a clone, with a model in `models/`: `make && build/tstt serve`. Hosting `web/` on your own domain? Pass
 `--allow-origin https://your-domain.example` to `tstt serve` (or `install.sh -s -- --allow-origin ...`). Options:
-`tstt serve --help` (`--port`, `--model`, `--allow-origin`, `--threads`, ...). Details, security notes and numbers are
+`tstt serve --help` (`--port`, `--model`, `--lang`, `--allow-origin`, `--threads`, ...). Details, security notes and numbers are
 in [docs/WEB.md](docs/WEB.md#the-local-app-tstt-serve).
 
 | Local app on | Status |
