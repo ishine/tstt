@@ -1,27 +1,32 @@
 # Architecture
 
-tstt is a C99 inference engine for NVIDIA NeMo Conformer-CTC and FastConformer TDT/CTC speech models. It decodes a
-whole utterance at a time (offline), on the CPU, with no dependencies beyond libc and libm.
+tstt is a C99 inference engine for NVIDIA NeMo Conformer-CTC / FastConformer TDT/CTC and Cohere Transcribe 2
+(`cohere_asr_v2`) speech models. It decodes a whole utterance (or chunk) at a time on the CPU, with no dependencies
+beyond libc and libm.
 
 ```mermaid
 flowchart LR
-    A["16 kHz audio"] --> B["log-mel front end<br/>(own FFT, matches NeMo)"]
+    A["16 kHz audio"] --> B["log-mel front end<br/>(80-bin NeMo or 128-bin Cohere)"]
     B --> C["subsampling<br/>×4 conv or ×8 depthwise"]
     C --> D["Conformer / FastConformer blocks<br/>int8 GEMMs, int8 attention"]
-    D --> E{"head"}
+    D --> E{"decoder"}
     E -->|CTC| F["greedy CTC"]
     E -->|TDT| G["greedy TDT<br/>LSTM + joint"]
+    E -->|cohere_asr_v2| I["4L GQA Transformer<br/>cross-attn + tied LM head"]
     F --> H["text"]
     G --> H
+    I --> H
     W[("model.tstt<br/>memory-mapped")] -.-> C & D & E
 ```
 
 ## Source layout
 
 ```
-src/tstt.h        public API: load / load_ex flags / transcribe / free, threads, WAV helper, debug dump
+src/tstt.h        public API: load / load_ex flags / transcribe / transcribe_chunked / language & mode / WAV helper
 src/model.c       .tstt loader (mmap) with full validation, Conformer forward pass, greedy CTC and greedy TDT decoding
-src/frontend.c    log-mel front end matching NeMo (own real FFT)
+src/cohere.inc    Cohere Transcribe 2 (v3) loader, RoPE + QK-Norm + SwiGLU encoder, 4L GQA decoder (included when
+                  -DTSTT_COHERE is set; omitted in WASM builds)
+src/frontend.c    log-mel front ends: 80-bin NeMo and 128-bin Cohere Slaney (own real FFT)
 src/kernels.c     every hot loop: f32 / f16 / int8 GEMM, activation quantization, LayerNorm, softmax, SiLU, GLU,
                   depthwise and subsampling convolutions, int4 unpack, LSTM cell; written once over simd.h and
                   compiled once per instruction set
@@ -35,13 +40,14 @@ tests/            kernel unit tests, loader / WAV robustness tests, thread deter
                   GEMM microbenchmark (bench_gemm.c)
 ref/              plain-PyTorch reference implementation (loads the .nemo weights strict=True), used by the GPTQ
                   quantizer and the parity tools
-tools/            convert.py (.nemo -> .tstt), gptq.py, add_rowsums.py, make_models.sh, bench.py, parity.py,
-                  tdt_parity.py, prep_librispeech.py, transcribe.sh
+tools/            convert.py (.nemo -> .tstt), convert_cohere.py (HF cohere_asr_v2 -> .tstt v3), gptq.py,
+                  add_rowsums.py, make_models.sh, bench.py, parity.py, tdt_parity.py, prep_librispeech.py,
+                  transcribe.sh
 wasm/             WebAssembly (WASI) build script and Node runner
 demo/             live microphone demo: localhost page + Python server over ctypes
 ```
 
-About 3,800 lines of C in `src/` and `cli/`.
+About 8,100 lines of C in `src/` and `cli/` (including ~1,250 lines for Cohere v3 in `src/cohere.inc`).
 
 ## One binary per architecture: runtime kernel dispatch
 
@@ -81,20 +87,23 @@ can differ by a word between CPU families, at the same accuracy.
 
 ## Inference
 
-- **Front end.** 80-bin log-mel, n_fft 512, window 400, hop 160, per-utterance normalization, as NeMo.
+- **Front end.** 80-bin log-mel (n_fft 512, window 400, hop 160, per-utterance normalization) for NeMo models, or
+  128-bin constant-zero-padded Slaney log-mel for Cohere v3 models.
 - **Subsampling.** Conformer `striding` (two 3×3 stride-2 convolutions, ×4) or FastConformer `dw_striding` (×8,
-  depthwise + pointwise), computed in chunks of 8 output frames so the full-resolution feature map is never held.
-- **Blocks.** Macaron FFN, relative-position multi-head self-attention, convolution module (pointwise, GLU,
-  depthwise, SiLU), FFN, LayerNorm. In quantized models the attention products (QKᵀ, QPᵀ, AV) also run in int8.
-  The quantized relative-position rows depend only on the offset, so they are cached per model (up to 16 MiB;
-  `--no-pos-cache` turns it off). Several passes are fused: Q/K/V share one quantization, FFN linear1 → SiLU →
-  quantize runs in strips, residual adds happen in the GEMM epilogue.
-- **Decoding.** Greedy CTC, or greedy TDT following NeMo (token and duration argmax per joint step; a blank advances
-  by its duration without touching the LSTM; at most `max_symbols` zero-duration tokens per frame). With threads,
-  the joint for 4 frames under one prediction state runs as one GEMM (exact: the greedy walk consumes the rows until
-  an emission).
+  depthwise + pointwise), computed in strips of 8 output frames (16 for Cohere) so the full-resolution feature map is
+  never held.
+- **Blocks.** NeMo: Macaron FFN, relative-position multi-head self-attention, convolution module (pointwise, GLU,
+  depthwise, SiLU), FFN, LayerNorm, with int8 attention products and optional quantized position-row cache. Cohere v3:
+  RMSNorm, Macaron SwiGLU FFNs, RoPE + QK-Norm self-attention, and depthwise convolution module. Several passes are
+  fused: Q/K/V share one quantization, FFN linear1 → SiLU → quantize runs in strips, residual adds happen in the GEMM
+  epilogue.
+- **Decoding.** Greedy CTC, greedy TDT following NeMo (token and duration argmax per joint step; 4-frame batched joint
+  GEMM when threaded), or Cohere's 4-layer GQA self-attention + MHA cross-attention Transformer decoder (offline-fused
+  cross-KV projections, batched 6-token prompt prefill, tied LM head, UTF-8 byte-fallback reconstruction, CJK space
+  handling).
 - **Memory.** Weights are used in place from the memory map (int4 weights are unpacked to int8 on the heap at load).
-  The work buffers are one arena per model, grown to the longest utterance seen.
+  The work buffers are one arena per model/state, grown to the longest utterance seen; in Cohere v3, disjoint-lifetime
+  regions (subsampling, encoder, and decoder buffers) overlay the same arena (`~12.5 MiB` at 10 s).
 
 ## Threads
 
@@ -109,10 +118,11 @@ A model object must not be used from two threads at once; load one per caller th
 ## Errors and limits
 
 - `tstt_load*` validates the whole file and returns NULL on any problem (see [MODELS.md](MODELS.md#validation)).
-- `tstt_transcribe` returns −1 for a NULL model, `n_samples < 0` or above `TSTT_MAX_SAMPLES` (1 hour), NaN/Inf
-  samples, or out of memory. Audio shorter than about 30 ms gives an empty transcript.
-- **Long audio.** There is no chunking: attention is O(T²), so cost per second grows with length. Split recordings
-  longer than a few minutes at silences; `demo/segmenter.py` does that (energy VAD, segments of at most 20 s).
+- `tstt_transcribe` returns −1 for a NULL model, `n_samples < 0` or above `TSTT_MAX_SAMPLES` (1 hour; 35 s per call for
+  Cohere v3), NaN/Inf samples, or out of memory. Audio shorter than about 30 ms gives an empty transcript.
+- **Long audio.** Encoder attention is O(T²). Use `tstt_transcribe_chunked` (or `--chunk` in the CLI) to split long
+  recordings on low-energy pauses (default 30 s for Cohere, 20 s for NeMo) and run chunks in parallel when threads are
+  available.
 
 ## Load options
 
@@ -132,6 +142,9 @@ for A/B measurements.
 | `TSTT_FLAG_FAST_LSTM` | `--fast-lstm` | TDT: vectorized LSTM sigmoid/tanh (faster decoding; not bit-exact, off by default) |
 | `TSTT_FLAG_NO_FILE_ROWSUMS` | `--no-file-rowsums` | x86 AVX-VNNI: ignore row sums stored in the file |
 | `tstt_set_threads(m, n)` | `-t N` | N threads; same results for any N |
+| `tstt_set_language(m, code)` | `--lang CODE` | Cohere v3: two-letter ISO code (`en`, `fr`, `ja`, ...) or `auto` (default) |
+| `tstt_set_mode(m, mode)` | `--clean` / `--verbatim` | Cohere v3: clean (default) or verbatim transcript mode |
+| `tstt_transcribe_chunked(...)` | `--chunk [--chunk-s SEC]` | split long recordings at low-energy pauses (default 30 s Cohere, 20 s NeMo) |
 
 ## Build targets
 
@@ -148,7 +161,8 @@ make build/bench_gemm   # GEMM throughput by number of rows: build/bench_gemm [-
 
 Other builds:
 
-- **Plain C99, any CPU:** `cc -O2 -std=c99 -DTSTT_SCALAR cli/main.c src/*.c -lm`
+- **Plain C99, any CPU:** `cc -O2 -std=c99 -DTSTT_SCALAR -DTSTT_COHERE cli/main.c src/*.c -lm`
+- **Without Cohere v3 (minimal NeMo-only build):** `make COHERE_DEF=`
 - **Profiling:** add `-DTSTT_PROFILE` to print per-stage timings at exit.
 - **No threads:** `-DTSTT_NO_THREADS`.
 

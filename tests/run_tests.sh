@@ -21,7 +21,12 @@ run() { # run a command; any sanitizer report (exit 86/87) or signal is a failur
     return $rc
 }
 $PY tests/mk_tiny_model.py "$T" >/dev/null || exit 1
-for tq in tiny.f32 tiny.q8 tiny.q4 tinyfc.f32 tinyfc.q8 tinyfc.q4 tinytdt.f32 tinytdt.q8 tinytdt.q4 tinytdt.f16; do
+$PY tests/wav_cases.py "$T/wav" >/dev/null || exit 1
+has_cohere=0
+if build/asan/tstt -m "$T/tinycohere.q8.tstt" "$T/wav/float32_1s.wav" >/dev/null 2>&1; then has_cohere=1; fi
+TINY_LIST="tiny.f32 tiny.q8 tiny.q4 tinyfc.f32 tinyfc.q8 tinyfc.q4 tinytdt.f32 tinytdt.q8 tinytdt.q4 tinytdt.f16"
+[ "$has_cohere" -eq 1 ] && TINY_LIST="$TINY_LIST tinycohere.f32 tinycohere.q8 tinycohere.q4 tinycohere.f16"
+for tq in $TINY_LIST; do
     if run build/asan/test_loader "$T/$tq.tstt" --random 400 --tmp "$T/tmp"; then grep -E "^(PASS|FAIL)" "$T/out.txt" | sed "s|^|$tq: |"
     else echo "FAIL $tq"; grep -E "FAIL" "$T/out.txt"; fail=1; fi
 done
@@ -32,7 +37,6 @@ for q in ctc_small.q8:300 ctc_small.q4gptq:100 ctc_small.f32:60 tiny.q8:300 accu
         else echo "FAIL $m"; grep -E "FAIL" "$T/out.txt"; fail=1; fi
     else echo "skip $m (not present)"; fi
 done
-$PY tests/wav_cases.py "$T/wav" >/dev/null || exit 1
 M=models/ctc_small.q8.tstt; [ -f "$M" ] || M=models/tiny.q8.tstt; [ -f "$M" ] || M="$T/tiny.q8.tstt"
 nw=0; nrej=0
 for w in "$T"/wav/*.wav; do
@@ -49,9 +53,13 @@ echo "wav: $nw cases through build/asan/tstt ($nrej rejected as expected)"
 #    the per-thread scratch are also checked for memory errors). Tiny models always; real models if present.
 LS=data/librispeech/test-clean/1089-134686-0000.wav
 nth=0
+COHERE_TH=""
+[ "$has_cohere" -eq 1 ] && COHERE_TH="$T/tinycohere.f32.tstt:$T/wav/float32_1s.wav $T/tinycohere.q8.tstt:$T/wav/float32_1s.wav $T/tinycohere.f16.tstt:$T/wav/float32_1s.wav"
 for spec in "$T/tiny.f32.tstt:$T/wav/float32_1s.wav" "$T/tiny.q8.tstt:$T/wav/float32_1s.wav" \
             "$T/tinyfc.f32.tstt:$T/wav/float32_1s.wav" "$T/tinyfc.q8.tstt:$T/wav/float32_1s.wav" "$T/tinyfc.q8.tstt:$LS" \
-            "$T/tinytdt.f32.tstt:$LS" "$T/tinytdt.q8.tstt:$LS" "$T/tinytdt.f16.tstt:$LS" "models/pk110t.q8.tstt:$LS" \
+            "$T/tinytdt.f32.tstt:$LS" "$T/tinytdt.q8.tstt:$LS" "$T/tinytdt.f16.tstt:$LS" \
+            $COHERE_TH \
+            "models/pk110t.q8.tstt:$LS" \
             "models/pk110t.f16.tstt:$LS" \
             "models/ctc_small.f32.tstt:$LS" "models/ctc_small.q8.tstt:$LS" "models/ctc_small.q4gptq.tstt:$LS" \
             "models/pk110.q8.tstt:$LS" "models/tiny.q8.tstt:$LS" "models/accurate.q8.tstt:$LS"; do

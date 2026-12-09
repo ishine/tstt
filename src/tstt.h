@@ -47,8 +47,9 @@ void tstt_free(tstt_model *m);
  * tstt_transcribe_chunked() which keeps memory and compute linear in audio length. */
 #define TSTT_MAX_SAMPLES (16000 * 3600)
 
-/* Transcribe 16 kHz mono float samples in [-1, 1]. Writes a NUL-terminated lowercase transcript.
- * Returns the transcript length (0 = nothing recognized, including audio too short to produce a frame), or -1 on
+/* Transcribe 16 kHz mono float samples in [-1, 1]. Writes a NUL-terminated UTF-8 transcript (lowercase English for
+ * Conformer-CTC/TDT models; punctuated multilingual text for Cohere Transcribe 2 models).
+ * Returns the transcript byte length (0 = nothing recognized, including audio too short to produce a frame), or -1 on
  * error: NULL model, n_samples < 0 or > TSTT_MAX_SAMPLES, NaN/Inf samples, or out of memory.
  * tstt_transcribe uses the model's default state (not thread-safe); for concurrent sessions on one shared immutable
  * model (or a caller-provided static arena on embedded targets), use tstt_state below. */
@@ -79,6 +80,15 @@ int tstt_transcribe_state(const tstt_model *m, tstt_state *st, const float *audi
  * -DTSTT_NO_THREADS). Idle workers sleep after ~0.1 ms. Not thread-safe with a concurrent tstt_transcribe. */
 int tstt_set_threads(tstt_model *m, int n);
 int tstt_get_threads(const tstt_model *m);
+
+/* Multilingual / transcript-mode options (used by Cohere Transcribe 2 models; ignored / return 0 on other models).
+ * lang: 2-letter ISO code ("en", "ar", "zh", ...), or NULL / "" / "auto" for automatic language detection (default).
+ * mode: "verbatim" (default, keeps fillers/repetitions) or "clean". Stored per tstt_state so one immutable model can
+ * serve concurrent sessions in different languages. Returns 0 on success, -1 on unsupported language/mode. */
+int tstt_state_set_language(tstt_state *st, const char *lang);
+int tstt_state_set_mode(tstt_state *st, const char *mode);
+int tstt_set_language(tstt_model *m, const char *lang);
+int tstt_set_mode(tstt_model *m, const char *mode);
 
 /* Debug: if set, intermediate activations are written as raw float32 files into this directory
  * (mel.f32 [T][80], sub.f32 [T'][d], l00..lNN.f32 [T'][d], logits.f32 [T'][V+1]). */

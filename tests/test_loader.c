@@ -179,9 +179,55 @@ int main(int argc, char **argv) {
     }
 
     /* ---------------------------------------------------------------- 2. named malformed files */
-    const uint32_t dtype_ffn = (uint32_t)(entry(img, "l0.ffn1.l1.w") >= 0 ? rd32(img + entry(img, "l0.ffn1.l1.w") + 64) : 0);
+    const int is_cohere = entry(img, "cohere.cfg") >= 0;
+    const char *wname = is_cohere ? "e0.ffn1.gate.w" : "l0.ffn1.l1.w";
+    const uint32_t dtype_ffn = (uint32_t)(entry(img, wname) >= 0 ? rd32(img + entry(img, wname) + 64) : 0);
     const int quant = dtype_ffn == 1 || dtype_ffn == 2;
     size_t half = img_size / 2, h100 = 100;
+    if (is_cohere) {
+        mut_t cm[] = {
+            {NULL, 8, 0x7fffffff, 4, 0},                 /*  0 ntensors_huge */
+            {NULL, 0, 0x54535455, 4, 0},                 /*  1 bad magic */
+            {NULL, 4, 99, 4, 0},                         /*  2 bad version */
+            {NULL, 8, 0, 4, 0},                          /*  3 n_tensors 0 */
+            {NULL, 12, 99, 4, 0},                        /*  4 header L_enc mismatch */
+            {"e0.ffn1.gate.w", 96, 1ull << 40, 8, 0},    /*  5 offset_oob */
+            {"e0.ffn1.gate.w", 112, 1ull << 40, 8, 0},   /*  6 scale_oob */
+            {"e0.ffn1.gate.w", 72, 100, 4, 1},           /*  7 shape_big */
+            {"e0.ffn1.gate.w", 88, 0, 4, 0},             /*  8 group_zero */
+            {"e0.ffn1.gate.w", 96, 4, 8, 2},             /*  9 offset misaligned */
+            {"e0.ffn1.gate.w", 104, (uint64_t)-4, 8, 2}, /* 10 nbytes mismatch */
+            {"d.emb.w", 72, 1, 4, 2},                    /* 11 emb rows != V */
+            {"tok.meta", 104, (uint64_t)-2, 8, 2},       /* 12 tok.meta truncated */
+            {"cohere.cfg", 104, 100, 8, 0},              /* 13 cohere.cfg too short */
+        };
+        run_case("ntensors_huge", 1, m_field, &cm[0]);
+        run_case("bad_magic", 1, m_field, &cm[1]);
+        run_case("version_99", 1, m_field, &cm[2]);
+        run_case("ntensors_0", 1, m_field, &cm[3]);
+        run_case("hdr_mismatch", 1, m_field, &cm[4]);
+        run_case("offset_oob", 1, m_field, &cm[5]);
+        run_case("scale_oob", quant, m_field, &cm[6]);
+        run_case("shape_big", 1, m_field, &cm[7]);
+        run_case("group_zero", quant, m_field, &cm[8]);
+        run_case("offset_misaligned", 1, m_field, &cm[9]);
+        run_case("nbytes_mismatch", 1, m_field, &cm[10]);
+        run_case("emb_rows", 1, m_field, &cm[11]);
+        run_case("tok_meta_short", 1, m_field, &cm[12]);
+        run_case("cfg_short", 1, m_field, &cm[13]);
+        run_case("truncated_half", 1, m_trunc, &half);
+        run_case("truncated_hdr", 1, m_trunc, &h100);
+        run_case("name_no_nul", 1, m_name, NULL);
+        run_case("vocab_no_nul", 1, m_vocab_nul, NULL);
+        run_case("missing_cohere_cfg", 1, m_rename, (void *)"cohere.cfg");
+        run_case("missing_tok_meta", 1, m_rename, (void *)"tok.meta");
+        run_case("missing_d_emb", 1, m_rename, (void *)"d.emb.w");
+        byte_t bver = {"cohere.cfg", 0, 99}, btok = {"cohere.cfg", 21 * 4 + 3, 1};
+        byte_t bdk = {"cohere.cfg", 5 * 4 + 1, 2}; /* dk_enc += 512 (> COHERE_MAX_DK=256) */
+        run_case("cfg_bad_ver", 1, m_byte, &bver);
+        run_case("cfg_eos_oob", 1, m_byte, &btok);
+        run_case("cfg_dk_gt_256", 1, m_byte, &bdk);
+    } else {
     mut_t mu[] = {
         {NULL, 8, 0x7fffffff, 4, 0},                 /*  0 ntensors_huge */
         {NULL, 12 + 4 * 2, 0, 4, 0},                 /*  1 heads_zero */
@@ -296,6 +342,7 @@ int main(int argc, char **argv) {
     run_case("window_nan", 0, m_payload, &pn);
     run_case("scales_nan", 0, m_payload, &ps);
     run_case("conv0_inf", 0, m_payload, &pi);
+    }
 
     /* ---------------------------------------------------------------- 3. random header/directory mutations */
     const uint32_t nt = rd32(img + 8);

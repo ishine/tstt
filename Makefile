@@ -71,14 +71,15 @@ SERVE_SRC  = cli/serve.c cli/ws.c cli/segmenter.c
 SERVE_HDRS = cli/ws.h cli/segmenter.h
 VERSION   ?= $(shell git describe --tags --match 'v[0-9]*' --always --dirty 2>/dev/null || echo dev)
 VERFLAG    = -DTSTT_VERSION='"$(VERSION)"'
-HDRS       = src/*.h
+HDRS       = src/*.h src/cohere.inc
+COHERE_DEF ?= -DTSTT_COHERE
 LIBOBJ     = $(patsubst src/%.c,build/%.o,$(SRC_COMMON)) $(foreach v,$(KVARIANTS),build/kernels_$(v).o)
 KNAME      = $(if $(filter default,$(1)),,-DTSTT_KNAME=tstt_kernels_$(1))
 
 all: build/tstt build/tstt-scalar
 
 build/%.o: src/%.c $(HDRS) | build
-	$(CC) $(CFLAGS) $(BASEFLAGS) $(DISPATCH) -c $< -o $@
+	$(CC) $(CFLAGS) $(BASEFLAGS) $(DISPATCH) $(COHERE_DEF) -c $< -o $@
 
 build/kernels_%.o: src/kernels.c src/kernels_arm64_sdot.c src/kernels_arm64_fp16.c src/kernels_x86_vnni.c $(HDRS) | build
 	$(CC) $(CFLAGS) $(KFLAGS_$*) $(KEXTRA_$*) $(call KNAME,$*) -c $(KSRC_$*) -o $@
@@ -104,7 +105,7 @@ build/pic/kernels_%.o: src/kernels.c src/kernels_arm64_sdot.c src/kernels_arm64_
 	$(CC) $(CFLAGS) -fPIC $(KFLAGS_$*) $(KEXTRA_$*) $(call KNAME,$*) -c $(KSRC_$*) -o $@
 build/pic/%.o: src/%.c $(HDRS)
 	@mkdir -p build/pic
-	$(CC) $(CFLAGS) -fPIC $(BASEFLAGS) $(DISPATCH) -c $< -o $@
+	$(CC) $(CFLAGS) -fPIC $(BASEFLAGS) $(DISPATCH) $(COHERE_DEF) -c $< -o $@
 $(SHLIB): $(PICOBJ)
 	$(CC) $(CFLAGS) -shared $^ $(LIBS) -o $@
 endif
@@ -117,7 +118,7 @@ else
   SCALARFLAGS ?= -fno-tree-vectorize
 endif
 build/tstt-scalar: cli/main.c src/*.c $(HDRS) | build
-	$(CC) $(CFLAGS) -DTSTT_SCALAR -DTSTT_NO_SERVE $(SCALARFLAGS) cli/main.c $(SRC_COMMON) src/kernels.c -lm -o $@
+	$(CC) $(CFLAGS) -DTSTT_SCALAR -DTSTT_NO_SERVE $(COHERE_DEF) $(SCALARFLAGS) cli/main.c $(SRC_COMMON) src/kernels.c -lm -o $@
 scalar: build/tstt-scalar
 
 # Apple: f32 GEMM via Accelerate (AMX/SME). Use with f32 models, or with --dequant for int8/int4 files.
@@ -148,7 +149,7 @@ build/asan/kernels_%.o: src/kernels.c src/kernels_arm64_sdot.c src/kernels_arm64
 	$(CC) $(CFLAGS) $(SAN) $(KFLAGS_$*) $(KEXTRA_$*) $(call KNAME,$*) -c $(KSRC_$*) -o $@
 build/asan/%.o: src/%.c $(HDRS)
 	@mkdir -p build/asan
-	$(CC) $(CFLAGS) $(SAN) $(BASEFLAGS) $(DISPATCH) -c $< -o $@
+	$(CC) $(CFLAGS) $(SAN) $(BASEFLAGS) $(DISPATCH) $(COHERE_DEF) -c $< -o $@
 build/asan/tstt: cli/main.c $(SERVE_SRC) $(SERVE_HDRS) $(ASAN_LIB)
 	$(CC) $(CFLAGS) $(SAN) $(BASEFLAGS) cli/main.c $(SERVE_SRC) $(ASAN_LIB) $(LIBS) -o $@
 build/asan/test_serve: tests/test_serve.c cli/ws.c cli/segmenter.c $(SERVE_HDRS)

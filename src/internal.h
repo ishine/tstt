@@ -161,5 +161,11 @@ void tstt_mel_range(const float *window, const float *fb, const float *audio, in
 void tstt_mel_range_s(const float *window, const float *fb, const float *audio, int L, int t0, int t1, float *mel, float *scr);
 void tstt_mel_normalize(float *mel, int T);
 void tstt_frontend_init(void);
+#ifdef TSTT_COHERE
+int tstt_mel_frames_cohere(int L);
+void tstt_mel_range_cohere_s(const float *window, const float *fb, const float *audio, int L, int n_mel, int t0, int t1,
+                             float *mel, float *scr);
+void tstt_mel_normalize_n(float *mel, int T, int n_mel);
+#endif
 
 #endif

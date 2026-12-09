@@ -26,10 +26,11 @@
   <img src="docs/assets/hero.gif" alt="A voxel cube, the tstt engine, turning on a black background, with the line: Speech to text that stays on your device." width="720">
 </p>
 
-tstt turns speech into text on your own computer. It runs NVIDIA's open speech recognition models with an engine of
-about 300 KB, written in C99, that needs nothing but libc. The audio never goes anywhere: there is no server, no
-account and no network call. On a single desktop CPU core it transcribes an hour of audio in about 25 seconds, and
-it uses a third of the memory of the other engines we measured on the same model.
+tstt turns speech into text on your own computer. It runs NVIDIA's open speech recognition models and Cohere's
+multilingual Transcribe 2 models with an engine of about 300 KB, written in C99, that needs nothing but libc. The audio
+never goes anywhere: there is no server, no account and no network call. On a single desktop CPU core it transcribes an
+hour of audio in about 25 seconds on Parakeet 110M, and it uses a third of the memory of the other engines we measured
+on the same model.
 
 *Speak freely.*
 
@@ -65,6 +66,33 @@ memory figures of the other engines) come from an earlier pass on the same machi
 All of that, the thread scaling, Apple M2 and WebAssembly numbers, and the methodology are in
 **[docs/BENCHMARKS.md](docs/BENCHMARKS.md)**.
 
+### Multilingual: Cohere Transcribe 2 Nano (456M, 8-bit)
+
+Same checkpoint (`CohereLabs/cohere-transcribe-2.0-nano`, 14 languages, 8-bit), median of 3 runs over 20 LibriSpeech
+clips (183.6 s of audio):
+
+<p align="center">
+  <img src="docs/assets/benchmark-cohere.png" alt="Bar charts for Cohere Transcribe 2 Nano (456M, 8-bit). Time for 1 hour of audio on Apple M2: tstt CPU 4 threads about 57 s, transcribe.cpp Metal GPU about 1 min 28 s, tstt CPU 1 thread about 2 min 22 s, transcribe.cpp CPU 4 threads about 3 min 28 s, mlx-audio Metal GPU about 4 min 34 s. On Intel Core Ultra 7 265K CPU: tstt AVX-VNNI 8 threads about 35 s, 4 threads about 40 s, AVX2 8 threads about 51 s, AVX-VNNI 1 thread about 2 min 14 s." width="640">
+</p>
+
+| Engine | Machine / backend | Time for 1 h | Speed | File / load |
+|---|---|---:|---:|---|
+| **tstt** int8 | Core Ultra 7 265K, CPU 8t (AVX-VNNI) | **~35 s** | **103.9×** | 446 MB / 2.0 ms |
+| **tstt** int8 | Core Ultra 7 265K, CPU 4t (AVX-VNNI) | **~40 s** | **90.1×** | 446 MB / 2.0 ms |
+| **tstt** int8 | Apple M2, CPU 4t | **~57 s** | **63.3×** | 446 MB / 3.2 ms |
+| transcribe.cpp Q8_0 | Apple M2, Metal GPU | ~1 min 28 s | 41.0× | 503 MB / 478 ms |
+| **tstt** int8 | Apple M2, CPU 1t | ~2 min 22 s | 25.4× | 446 MB / 3.2 ms |
+| transcribe.cpp Q8_0 | Apple M2, CPU 4t | ~3 min 28 s | 17.3× | 503 MB / 478 ms |
+| mlx-audio 8-bit | Apple M2, Metal GPU | ~4 min 34 s | 13.1× | 568 MB / ~1.5 s |
+
+On Indian-accented English ([Svarah](https://huggingface.co/datasets/ai4bharat/Svarah), 9.6 h, 117 speakers), Cohere
+Transcribe 2 Nano in tstt scores 6.85% WER, close to Whisper large-v3 (6.41%) at under a third of its size and ahead
+of Whisper large-v3-turbo (7.45%), scored with the same script.
+
+On a 10 s clip, tstt uses a 12.5 MiB work arena (~13 MiB peak dirty RAM with mmap'd int8 weights). Full numbers,
+AVX2 (`--no-vnni`), and 14-language FLEURS accuracy are in
+**[docs/BENCHMARKS.md](docs/BENCHMARKS.md#cohere-transcribe-2-nano-456m-multilingual)**.
+
 ## Quick start
 
 You need a C compiler and `make`. Converting a model also needs Python 3.10+ (once).
@@ -99,6 +127,14 @@ curl -fL https://huggingface.co/nvidia/parakeet-tdt_ctc-110m/resolve/main/parake
 .venv/bin/python tools/convert.py models/accurate models/accurate.q8.tstt --quant q8 --fold-ln --tdt
 ```
 
+For the multilingual model (Cohere Transcribe 2 Nano, 14 languages, 446 MB converted):
+
+```sh
+# download config.json, generation_config.json, processor_config.json, tokenizer.json, model.safetensors
+# from https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano into models/cohere-nano/
+.venv/bin/python tools/convert_cohere.py models/cohere-nano models/cohere_nano.q8.tstt --quant q8 --rowsums
+```
+
 **3. Transcribe.** Input is a 16 kHz WAV (16-bit PCM or float32, mono or stereo).
 
 ```sh
@@ -115,10 +151,12 @@ speech to text that never leaves your device
 The transcript goes to stdout; the engine's info lines (model, kernel table, timing) go to stderr. More options:
 
 ```sh
-build/tstt -m models/accurate.q8.tstt -t 4 hello.wav     # 4 threads (same output for any thread count)
-build/tstt -m models/tiny.q8.tstt a.wav b.wav c.wav      # several files, model loaded once
-build/tstt -m models/tiny.q8.tstt -l list.tsv            # rows: id<TAB>wav_path  ->  id<TAB>transcript
-tools/transcribe.sh -m models/tiny.q8.tstt memo.m4a      # macOS: any format afconvert reads
+build/tstt -m models/accurate.q8.tstt -t 4 hello.wav              # 4 threads (same output for any thread count)
+build/tstt -m models/cohere_nano.q8.tstt -t 4 --lang en hello.wav # Cohere: omit --lang for auto language detection
+build/tstt -m models/cohere_nano.q8.tstt -t 4 --chunk long.wav    # split long audio at pauses (30 s chunks)
+build/tstt -m models/tiny.q8.tstt a.wav b.wav c.wav               # several files, model loaded once
+build/tstt -m models/tiny.q8.tstt -l list.tsv                     # rows: id<TAB>wav_path  ->  id<TAB>transcript
+tools/transcribe.sh -m models/tiny.q8.tstt memo.m4a               # macOS: any format afconvert reads
 ```
 
 **4. Live demo.** Talk into your microphone and watch the text appear (needs [uv](https://docs.astral.sh/uv/)):
@@ -213,22 +251,30 @@ in [docs/WEB.md](docs/WEB.md#the-local-app-tstt-serve).
 
 ## Models
 
-tstt runs NVIDIA's open NeMo models. We built the engine, not the models; all credit for them goes to NVIDIA.
+tstt runs NVIDIA's open NeMo models and Cohere's open Transcribe 2 models. We built the engine, not the models; all
+credit for them goes to NVIDIA and Cohere.
 
-| | Tiny | Accurate |
-|---|---|---|
-| Model | [stt_en_conformer_ctc_small](https://huggingface.co/nvidia/stt_en_conformer_ctc_small) | [parakeet-tdt_ctc-110m](https://huggingface.co/nvidia/parakeet-tdt_ctc-110m) |
-| Size | 13M params, **14 MB** (int8) | 114M params, 117 MB (int8) |
-| Memory (35 s clip) | ~30–36 MiB | ~130–138 MiB |
-| WER, LibriSpeech clean / other | 3.5% / 7.9% | **2.4%** / 5.3% |
-| 1 h of audio, 1 core (Core Ultra 7) | ~12 s | ~25 s |
-| Licence | CC-BY-4.0 (NVIDIA) | CC-BY-4.0 (NVIDIA) |
+| | Tiny | Accurate | Multilingual |
+|---|---|---|---|
+| Model | [stt_en_conformer_ctc_small](https://huggingface.co/nvidia/stt_en_conformer_ctc_small) | [parakeet-tdt_ctc-110m](https://huggingface.co/nvidia/parakeet-tdt_ctc-110m) | [cohere-transcribe-2.0-nano](https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano) |
+| Languages | English | English | **14 languages** + auto-detect |
+| Size | 13M params, **14 MB** (int8) | 114M params, 117 MB (int8) | 456M params, 446 MB (int8) |
+| Memory | ~30–36 MiB (35 s clip) | ~130–138 MiB (35 s clip) | ~12.5 MiB arena / ~13 MiB dirty (10 s) |
+| Accuracy | 3.5% / 7.9% (LS clean / other) | **2.4%** / 5.3% (LS clean / other) | 2.8% (200-clip LS clean), 10.5% avg (14-lang) |
+| Indian English (Svarah) | 18.7% | 11.0% | **6.85%** (Whisper large-v3: 6.41%) |
+| 1 h of audio (Core Ultra 7) | ~12 s (1 core) | ~25 s (1 core) | ~2 min 14 s (1 core), ~35 s (8 cores) |
+| Licence | CC-BY-4.0 (NVIDIA) | CC-BY-4.0 (NVIDIA) | Apache-2.0 (Cohere) |
 
-Both are English only. **The source repository does not include the weights**: you download them from NVIDIA and
-convert them yourself. The one exception is the [local app](#local-app) installer: its GitHub release carries the two
-converted int8 files (`tiny.q8.tstt`, `accurate.q8.tstt`) with NVIDIA's attribution and the CC-BY-4.0 notice
-(`MODELS-LICENSE.txt`). If you share converted files, keep NVIDIA's attribution and licence. Formats (f32,
-f16, int8, int4 with GPTQ), conversion options and the file format: [docs/MODELS.md](docs/MODELS.md).
+Cohere Transcribe 2 Nano covers Arabic (`ar`), Chinese (`zh`), Dutch (`nl`), English (`en`), French (`fr`), German
+(`de`), Greek (`el`), Italian (`it`), Japanese (`ja`), Korean (`ko`), Polish (`pl`), Portuguese (`pt`), Spanish (`es`),
+and Vietnamese (`vi`), with automatic language detection (`--lang auto` or omit `--lang`) plus `--clean` (default) and
+`--verbatim` modes.
+
+**The source repository does not include the weights**: you download them from NVIDIA or Cohere and convert them
+yourself. The one exception is the [local app](#local-app) installer: its GitHub release carries the two converted
+NVIDIA int8 files (`tiny.q8.tstt`, `accurate.q8.tstt`) with NVIDIA's attribution and the CC-BY-4.0 notice
+(`MODELS-LICENSE.txt`). If you share converted files, keep the upstream attribution and licence. Formats (f32, f16,
+int8, int4), conversion options and the file format: [docs/MODELS.md](docs/MODELS.md).
 
 ## How it works
 
@@ -236,14 +282,15 @@ f16, int8, int4 with GPTQ), conversion options and the file format: [docs/MODELS
 flowchart LR
     A["🎙️ 16 kHz audio"] --> B["log-mel<br/>front end"]
     B --> C["int8 Conformer /<br/>FastConformer encoder"]
-    C --> D["CTC or TDT<br/>greedy decoder"]
+    C --> D["CTC, TDT, or<br/>Transformer decoder"]
     D --> E["📝 text"]
     M[("model.tstt<br/>memory-mapped")] -.-> C
     K["CPU check at load:<br/>NEON · dotprod · FP16<br/>AVX2 · AVX-VNNI"] -.-> C
 ```
 
-- **No framework.** A log-mel front end that matches NeMo's preprocessing, the Conformer / FastConformer encoder and
-  greedy CTC or TDT decoding, in about 3,900 lines of C99.
+- **No framework.** A log-mel front end (80-bin NeMo and 128-bin Cohere), the Conformer / FastConformer encoders, and
+  greedy CTC, TDT, or Transformer decoding, in plain C99. Cohere support is compiled in by default on native builds
+  (`-DTSTT_COHERE`) and omitted from WASM so the browser binary does not grow by a byte.
 - **int8 everywhere it matters.** Weights are int8 per output channel; activations are quantized on the fly, and
   even the attention products run in int8. The integer arithmetic is exact, so the speed-ups never change the result.
 - **Runtime CPU dispatch.** The kernels are compiled once per instruction set and the best table is chosen when the
@@ -259,13 +306,14 @@ The details: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ## Limitations
 
-- **Offline, not streaming.** Both models see the whole utterance (full-context attention, per-utterance
-  normalization). The live demo re-decodes the current utterance, which is cheap but not true streaming.
-- **Long recordings:** attention cost grows with the square of the length, and there is no built-in chunking yet.
-  Split audio longer than a few minutes at silences (`demo/segmenter.py` does this with a simple energy VAD).
-  `tstt_transcribe` accepts at most one hour per call.
+- **Offline, not streaming.** All models see the whole utterance (full-context attention). The live demo re-decodes the
+  current utterance, which is cheap but not true streaming.
+- **Long recordings:** encoder attention cost grows with the square of the length, and Cohere single calls are capped
+  at 35 s (`tstt_transcribe` accepts up to one hour for NeMo models). Pass `--chunk` (or call `tstt_transcribe_chunked`)
+  to split long files on low-energy pauses (default 30 s for Cohere, 20 s for NeMo).
 - **16 kHz WAV input only;** there is no resampler in the engine (use `ffmpeg` or `afconvert`).
-- **English only,** and accuracy is far lower on noisy, accented or telephone audio than on LibriSpeech.
+- **Languages and audio quality:** Tiny and Accurate are English only; Cohere Transcribe 2 Nano supports 14 languages.
+  Accuracy is lower on noisy, accented or telephone audio than on clean read speech.
 - **Greedy decoding** only: no beam search, no language model, no timestamps yet.
 
 ## Roadmap
@@ -289,8 +337,8 @@ Bug reports, platform test results and pull requests are welcome. See [CONTRIBUT
 
 ## License
 
-The tstt engine is released under the [MIT License](LICENSE). The models are NVIDIA's and are licensed separately
-(CC-BY-4.0, see [Models](#models)); tstt does not ship model weights.
+The tstt engine is released under the [MIT License](LICENSE). The models are NVIDIA's (CC-BY-4.0) and Cohere's
+(Apache-2.0, see [Models](#models)) and are licensed separately; tstt does not ship model weights.
 
 <p align="center">
   <img src="docs/assets/endcard.png" alt="Speak freely. tstt, on your device, from SPE Labs." width="560"><br>

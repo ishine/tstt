@@ -43,7 +43,7 @@ static double now(void) {
 static double total_audio = 0, total_compute = 0;
 static char text[1 << 16];
 static int use_chunk = 0;
-static float chunk_s = 20.0f;
+static float chunk_s = 0.0f; /* 0 = model default (20 s Conformer, 30 s Cohere) */
 
 static int run(tstt_model *m, const char *id, const char *path) {
     float *a = NULL;
@@ -64,7 +64,7 @@ static int run(tstt_model *m, const char *id, const char *path) {
 }
 
 int main(int argc, char **argv) {
-    const char *model = NULL, *list = NULL, *dumpdir = NULL;
+    const char *model = NULL, *list = NULL, *dumpdir = NULL, *lang = NULL, *mode = NULL;
     int first = argc, flags = 0, threads = 1;
     if (argc > 1 && !strcmp(argv[1], "serve")) return tstt_serve_main(argc - 1, argv + 1, argv[0]);
     if (argc > 1 && (!strcmp(argv[1], "--version") || !strcmp(argv[1], "version"))) { printf("tstt %s\n", TSTT_VERSION); return 0; }
@@ -84,12 +84,16 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--no-file-rowsums")) flags |= TSTT_FLAG_NO_FILE_ROWSUMS;
         else if (!strcmp(argv[i], "--chunk")) use_chunk = 1;
         else if (!strcmp(argv[i], "--chunk-s") && i + 1 < argc) { use_chunk = 1; chunk_s = (float)atof(argv[++i]); }
+        else if (!strcmp(argv[i], "--lang") && i + 1 < argc) lang = argv[++i];
+        else if (!strcmp(argv[i], "--clean")) mode = "clean";
+        else if (!strcmp(argv[i], "--verbatim")) mode = "verbatim";
         else if (!strcmp(argv[i], "-t") && i + 1 < argc) threads = atoi(argv[++i]);
         else { first = i; break; }
     }
     if (!model || (!list && first >= argc)) {
-        fprintf(stderr, "usage: %s -m model.tstt [--dump DIR] [--q4-grouped] [--attn-f32] [--baseline] [--dequant] [--no-vnni] [--ctc] [--no-fp16] [--no-pos-cache] [--fast-lstm] [--no-file-rowsums]"
-                        " [-t threads] (-l list.tsv | file.wav ...)\n"
+        fprintf(stderr, "usage: %s -m model.tstt [--dump DIR] [--chunk] [--chunk-s SEC] [--lang CODE] [--verbatim|--clean]\n"
+                        "       [--q4-grouped] [--attn-f32] [--baseline] [--dequant] [--no-vnni] [--ctc] [--no-fp16]\n"
+                        "       [--no-pos-cache] [--fast-lstm] [--no-file-rowsums] [-t threads] (-l list.tsv | file.wav ...)\n"
                         "       %s serve [--port N] [--model FILE] ...   local app for the web app (--help for options)\n",
                 argv[0], argv[0]);
         return 2;
@@ -99,6 +103,8 @@ int main(int argc, char **argv) {
     if (!m) return 1;
     double tload = now() - t0;
     if (dumpdir) tstt_set_dump_dir(m, dumpdir);
+    if (lang && tstt_set_language(m, lang) != 0) { fprintf(stderr, "tstt: unsupported language '%s'\n", lang); tstt_free(m); return 1; }
+    if (mode && tstt_set_mode(m, mode) != 0) { fprintf(stderr, "tstt: unsupported mode '%s'\n", mode); tstt_free(m); return 1; }
     if (threads > 1) threads = tstt_set_threads(m, threads);
     int err = 0;
     if (list) {
