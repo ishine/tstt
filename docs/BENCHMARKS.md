@@ -137,6 +137,37 @@ sum tensors; model loads in 2.0 ms):
   RAM with mmap'd `q8` weights). WASM builds omit `-DTSTT_COHERE`, so `web/wasm/tstt-lib-relaxed.wasm` stays
   unchanged at 130,316 bytes (0-byte delta).
 
+### Indian-accented English (Svarah)
+
+[Svarah](https://huggingface.co/datasets/ai4bharat/Svarah) (AI4Bharat, CC-BY-4.0) is 9.6 h of English read and
+spontaneous speech from 117 speakers across India: 6,656 clips of up to 30 s. Full test set, corpus-level WER after
+Whisper's `EnglishTextNormalizer` (the Open ASR leaderboard normalizer) on reference and hypothesis, same script for
+every row (`tools/bench_svarah.py`):
+
+| Model | Engine | Size | WER |
+|---|---|---|---:|
+| Whisper large-v3 (1.55B) | Hugging Face transformers, fp16, GPU | 3.1 GB | **6.41%** |
+| **Cohere Transcribe 2 Nano (456M)** | **tstt** int8, `--lang en` | 446 MB | **6.85%** |
+| Whisper large-v3-turbo (809M) | Hugging Face transformers, fp16, GPU | 1.6 GB | 7.45% |
+| parakeet-tdt_ctc-110m (Accurate) | tstt int8 | 117 MB | 11.04% |
+| stt_en_conformer_ctc_small (Tiny) | tstt int8 | 14 MB | 18.66% |
+
+By the speaker's first language (10 largest groups), WER %:
+
+| Model | Nepali | Kannada | Urdu | Malayalam | Maithili | Odia | Bodo | Tamil |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Whisper large-v3 | 9.0 | 5.7 | 5.9 | 6.8 | 4.5 | 5.9 | 9.8 | 4.0 |
+| Cohere Nano (tstt) | 9.8 | 5.9 | 6.3 | 7.3 | 5.3 | 5.0 | 9.5 | 5.2 |
+| Whisper large-v3-turbo | 10.3 | 6.8 | 6.7 | 7.9 | 5.5 | 5.8 | 11.4 | 5.7 |
+| Accurate (tstt) | 14.6 | 11.3 | 10.8 | 11.1 | 9.1 | 8.7 | 15.8 | 8.4 |
+
+Cohere Transcribe 2 Nano in tstt is within 0.44 points of Whisper large-v3 at under a third of its parameters, and
+ahead of Whisper large-v3-turbo. Whisper ran with `openai/whisper-large-v3` and `openai/whisper-large-v3-turbo`
+(transformers 5.27, PyTorch 2.11, fp16 on an RTX 5060 Ti, greedy, `language="en"`, no previous-text conditioning);
+only its accuracy is compared here, not its speed. The tstt models ran on an Apple M2 as 8 single-thread processes
+(9.6 h of audio in 46 s for Tiny, 105 s for Accurate and 656 s for Cohere Nano). Earlier papers report 7.1 to 7.2%
+for Whisper large-v3 on Svarah with their own scripts; the table above uses one script for every model.
+
 ## Accuracy (LibriSpeech)
 
 Corpus-level word error rate on the **full** LibriSpeech test-clean (2,620 utterances, 5.4 h) and test-other (2,939
@@ -279,6 +310,15 @@ done
 .venv/bin/python tools/bench.py speed models/accurate.q8rs.tstt        # RTF, median of 3 (idle machine!)
 .venv/bin/python tools/bench.py speed models/accurate.q8rs.tstt -t 4
 .venv/bin/python tools/bench.py rss   models/accurate.q8rs.tstt        # peak memory, 35 s clip
+```
+
+Indian-accented English (Svarah is gated: accept its terms on Hugging Face and run `hf auth login` first):
+
+```sh
+uv pip install -p .venv/bin/python jiwer whisper-normalizer pyarrow
+.venv/bin/python tools/bench_svarah.py prep                                   # -> data/svarah/
+.venv/bin/python tools/bench_svarah.py run models/cohere_nano.q8.tstt --lang en
+.venv/bin/python tools/bench_svarah.py score other_engine_hyps.tsv            # rows: id<TAB>text
 ```
 
 `build/tstt` prints a timing line (`load … ms, audio … s, compute … s, RTF …`) on stderr for every run, and

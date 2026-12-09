@@ -85,6 +85,10 @@ clips (183.6 s of audio):
 | transcribe.cpp Q8_0 | Apple M2, CPU 4t | ~3 min 28 s | 17.3× | 503 MB / 478 ms |
 | mlx-audio 8-bit | Apple M2, Metal GPU | ~4 min 34 s | 13.1× | 568 MB / ~1.5 s |
 
+On Indian-accented English ([Svarah](https://huggingface.co/datasets/ai4bharat/Svarah), 9.6 h, 117 speakers), Cohere
+Transcribe 2 Nano in tstt scores 6.85% WER, close to Whisper large-v3 (6.41%) at under a third of its size and ahead
+of Whisper large-v3-turbo (7.45%), scored with the same script.
+
 On a 10 s clip, tstt uses a 12.5 MiB work arena (~13 MiB peak dirty RAM with mmap'd int8 weights). Full numbers,
 AVX2 (`--no-vnni`), and 14-language FLEURS accuracy are in
 **[docs/BENCHMARKS.md](docs/BENCHMARKS.md#cohere-transcribe-2-nano-456m-multilingual)**.
@@ -257,6 +261,7 @@ credit for them goes to NVIDIA and Cohere.
 | Size | 13M params, **14 MB** (int8) | 114M params, 117 MB (int8) | 456M params, 446 MB (int8) |
 | Memory | ~30–36 MiB (35 s clip) | ~130–138 MiB (35 s clip) | ~12.5 MiB arena / ~13 MiB dirty (10 s) |
 | Accuracy | 3.5% / 7.9% (LS clean / other) | **2.4%** / 5.3% (LS clean / other) | 2.8% (200-clip LS clean), 10.5% avg (14-lang) |
+| Indian English (Svarah) | 18.7% | 11.0% | **6.85%** (Whisper large-v3: 6.41%) |
 | 1 h of audio (Core Ultra 7) | ~12 s (1 core) | ~25 s (1 core) | ~2 min 14 s (1 core), ~35 s (8 cores) |
 | Licence | CC-BY-4.0 (NVIDIA) | CC-BY-4.0 (NVIDIA) | Apache-2.0 (Cohere) |
 
