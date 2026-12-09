@@ -418,8 +418,20 @@ for (const b of ui.tabs) {
     if (e.key === "ArrowRight" || e.key === "ArrowLeft") { const o = ui.tabs.find((x) => x !== b); o.focus(); setMode(o.dataset.mode, true); }
   };
 }
+// the install one-liner: Fast (Tiny model) or Best (install.sh --multilingual: Cohere Transcribe 2 Nano), plus
+// --port N when the page was opened with ?port=N
+const installPick = [...document.querySelectorAll("#install-pick button")];
+function installCmd() {
+  const best = installPick.some((b) => b.dataset.pick === "best" && b.getAttribute("aria-checked") === "true");
+  const args = [...(best ? ["--multilingual"] : []), ...(port !== DEFAULT_PORT ? ["--port", port] : [])];
+  $("cmd").textContent = "curl -fsSL https://tstt.spelabs.ai/install.sh | sh" + (args.length ? ` -s -- ${args.join(" ")}` : "");
+}
+for (const b of installPick) b.onclick = () => {
+  for (const x of installPick) x.setAttribute("aria-checked", String(x === b));
+  installCmd();
+};
+installCmd();
 if (port !== DEFAULT_PORT) { // ?port=N: the same commands with --port N
-  $("cmd").textContent += ` -s -- --port ${port}`;
   $("cmd-again").textContent += ` --port ${port}`;
   $("cmd-clone").textContent += ` --port ${port}`;
 }

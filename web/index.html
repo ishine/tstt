@@ -43,10 +43,12 @@
     <div id="setup" hidden>
       <p class="setup-title">Start the local app on this computer</p>
       <p class="setup-sub">macOS or Linux: paste this into a terminal. It installs tstt into <code>~/.tstt</code> (no sudo; a
-        0.4 MB program and a 14 MB model) and starts it. Windows: run it in <a href="https://learn.microsoft.com/windows/wsl/install">WSL</a>.</p>
+        0.4 MB program and the model) and starts it. Windows: run it in <a href="https://learn.microsoft.com/windows/wsl/install">WSL</a>.</p>
+      <div id="install-pick" class="seg mini" role="radiogroup" aria-label="Model to install">
+        <button role="radio" aria-checked="true" data-pick="tiny">Fast <small>14 MB</small></button>
+        <button role="radio" aria-checked="false" data-pick="best">Best <small>446 MB · 14 languages</small></button>
+      </div>
       <div class="cmd"><code id="cmd">curl -fsSL https://tstt.spelabs.ai/install.sh | sh</code><button id="copy-cmd" class="ghost">Copy</button></div>
-      <p class="setup-sub">For the Best model (Cohere Transcribe 2 Nano: fewer errors, 14 languages, a 446 MB download) add
-        <code>-s -- --multilingual</code>: <code id="cmd-multi">curl -fsSL https://tstt.spelabs.ai/install.sh | sh -s -- --multilingual</code></p>
       <p class="setup-sub">Installed already? <code id="cmd-again">~/.tstt/bin/tstt serve</code><br>
         From a clone of <a href="https://github.com/spelabs-ai/tstt#local-app">spelabs-ai/tstt</a> with a model in <code>models/</code>:
         <code id="cmd-clone">make &amp;&amp; build/tstt serve</code><br><span id="waiting">Waiting for 127.0.0.1:8765…</span></p>
